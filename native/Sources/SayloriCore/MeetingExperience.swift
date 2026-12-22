@@ -23,11 +23,20 @@ public enum MeetingEngine: String, CaseIterable, Sendable {
 }
 
 public enum ListeningHint: Equatable, Sendable {
-    case starting, silent, awaitingSpeech, translating, ready
+    /// `quiet` is an ordinary lull. `silent` needs attention: nothing was ever
+    /// heard, or the meeting has been silent for a minute. `blocked` means that
+    /// the source is playing while only zeros arrive.
+    case starting, quiet, silent, blocked, awaitingSpeech, translating, ready
 
-    public static func status(now: Date, started: Date, signal: Date?, recognized: Date?, translated: Date?) -> Self {
+    public static func status(now: Date, started: Date, signal: Date?, recognized: Date?, translated: Date?,
+                              microphone: Date? = nil) -> Self {
         guard now.timeIntervalSince(started) >= 4 else { return .starting }
-        guard let signal, now.timeIntervalSince(signal) < 6 else { return .silent }
+        // The user is speaking. Meeting silence is expected, not a fault.
+        let speaking = microphone.map { now.timeIntervalSince($0) < 9 } == true
+        guard let signal else { return speaking ? .ready : .silent }
+        let silence = now.timeIntervalSince(signal)
+        guard silence < 6 else { return speaking ? .ready : (silence < 60 ? .quiet : .silent) }
+        if speaking && recognized.map({ now.timeIntervalSince($0) < 9 }) != true { return .ready }
         guard let recognized, now.timeIntervalSince(recognized) < 9 else { return .awaitingSpeech }
         if let translated, translated >= recognized || now.timeIntervalSince(translated) < 4 { return .ready }
         return .translating

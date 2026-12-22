@@ -23,9 +23,10 @@
 
 ## Follow an English meeting
 
-The features below describe the local 1.0.3 build. The public download above still points to the 0.9.2 preview.
+The features below describe the local 1.0.4 build. The public download above still points to the 0.9.2 preview.
 
 - **Pick a meeting app** or all system audio. Select “选择应用…” to search running apps. Toggle your microphone separately.
+- **Keep the meeting going.** Local engine errors recover into the same transcript. TalkFloat pauses after 10 minutes without speech, or when the selected meeting app quits.
 - **Follow live captions** in a compact strip or expand to scroll through earlier turns. Return to live captions with one click.
 - **Translate on this Mac** by default. Automatic mode uses the installed mixed-language resources when available and English recognition otherwise. Cloud translation requires explicit confirmation in Advanced Settings.
 - **Review completed meetings** with search, copy, export and Move to Trash. Privacy mode disables text storage and runs locally. TalkFloat does not save audio.
@@ -38,7 +39,7 @@ The features below describe the local 1.0.3 build. The public download above sti
 
 **Apple Silicon Mac; macOS 26.4 or later recommended.** Local models require 26.4+. The Doubao build declares a minimum of 14.2; older systems still need full hardware validation. An Intel build is not available.
 
-1. **Install.** For the meeting controls below, [build version 1.0.3 from source](docs/development.md#从源码安装). Open TalkFloat from Applications and look for the airship in the menu bar.
+1. **Install.** For the meeting controls below, [build version 1.0.4 from source](docs/development.md#从源码安装). Open TalkFloat from Applications and look for the airship in the menu bar.
 2. **Try the sample.** TalkFloat checks local language resources. Follow the prompts to prepare any missing packages. Sample captions are discarded. Only system audio permission is needed for the sample.
 3. **Start a meeting.** Choose a meeting app or all system audio and click “开始会议翻译”. Selecting a browser includes its other tabs. Turn on the microphone only if needed.
 4. **Manage captions.** Hiding captions keeps translation running. Pausing stops capture. Visible captions can appear in screenshots. Enable sharing protection manually before sharing the entire desktop to hide captions and the built-in records window. Turn it off and show captions to resume reading.
@@ -56,7 +57,7 @@ Customize the global shortcuts under “快捷键”. Defaults are ⌃⌥⌘T to
     <img src="docs/assets/menu-light.png" width="330" alt="TalkFloat menu with the caption airship icon and controls for meeting audio, microphone and privacy">
   </picture>
 </p>
-<p align="center"><sub>Menu bar panel from the local 1.0.3 build</sub></p>
+<p align="center"><sub>Menu bar panel from the local 1.0.4 build</sub></p>
 
 The DMG is Developer ID signed and Apple notarized, with a SHA256 checksum. TalkFloat is open source under the MIT license. Source code and installers are publicly available; no GitHub sign-in is required. Starting with 0.9.0, use More → Check for Updates. Optional automatic checks are off by default; installation requires confirmation and is blocked during active or paused meetings. Upgrading from 0.8.x still requires finishing the session, quitting the app and replacing it manually.
 

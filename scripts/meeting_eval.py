@@ -354,6 +354,30 @@ def timings(out):
     }
 
 
+def rewrites(out):
+    """How often visible Chinese changed other than by growing. Lower reads better.
+
+    Newer builds record what the window displayed. Older runs only have raw
+    drafts, so `basis` must match before two runs are compared.
+    """
+    events = [json.loads(line) for line in (out / "events.ndjson").read_text().splitlines()]
+    basis = "displayed" if any(e.get("kind") == "caption-display" for e in events) else "drafts"
+    kind = "caption-display" if basis == "displayed" else "caption-update"
+    last, changes, rewritten, erased = {}, 0, 0, 0
+    for event in events:
+        if event.get("kind") != kind or event.get("origin") != "system" or not event.get("text") or "id" not in event: continue
+        text = re.sub(r"[\W_]+", "", event["text"])
+        before = last.get(event["id"])
+        last[event["id"]] = text
+        if before is None or before == text: continue
+        changes += 1
+        kept = len(os.path.commonprefix([before, text]))
+        if kept < len(before):
+            rewritten += 1
+            erased += len(before) - kept
+    return {"basis": basis, "changes": changes, "rewrites": rewritten, "erased_characters": erased}
+
+
 def score_run(corpus_path, out):
     out = Path(out).resolve(); corpus = load_corpus(corpus_path, audio=False)
     run, review = read_json(out / "run.json"), read_json(out / "review.json")
@@ -405,7 +429,7 @@ def score_run(corpus_path, out):
         if abs(latency["wall_clock_drift_seconds"]) > .1: valid = False
         if latency["first_chinese_seconds"] is not None and latency["first_chinese_seconds"] < 0: valid = False
         result["infrastructure_pass"] = bool(result["infrastructure_pass"] and valid)
-        result["cases"].append({"id": case["id"], "title": case["title"], "counts": counts, "latency": latency,
+        result["cases"].append({"id": case["id"], "title": case["title"], "counts": counts, "latency": latency, "stability": rewrites(folder),
                                 "infrastructure_pass": bool(valid),
                                 "partial_segments": audit["system"]["partial"],
                                 "unsupported_additions": judgment["unsupported_additions"]})
@@ -422,6 +446,8 @@ def score_run(corpus_path, out):
         result["latency_summary"][key] = {"expected": 5, "measured": sum(v is not None for v in values),
             "median": round(statistics.median(values), 3) if all(v is not None for v in values) else None,
             "max": max(values) if all(v is not None for v in values) else None}
+    parts = [c["stability"] for c in result["cases"]]
+    result["stability_summary"] = {"basis": parts[0]["basis"], **{k: sum(p[k] for p in parts) for k in ("changes", "rewrites", "erased_characters")}}
     result["scope"] = "Fixed reference-fact review; not general translation accuracy. Five excerpts from one public event. Timing is an uncalibrated launch/event proxy."
     return result
 
@@ -457,6 +483,8 @@ def compare(corpus_path, baseline, candidate):
             latency[key] = round(right - left, 3) if left is not None and right is not None else None
         result["cases"].append({"id": x["id"], "latency_delta_seconds": latency,
             "both_fully_correct": all(z["counts"]["incorrect"] == 0 and z["counts"]["omitted"] == 0 and not z["unsupported_additions"] for z in (x, y))})
+    left, right = a["stability_summary"], b["stability_summary"]
+    result["stability"] = {"baseline": left, "candidate": right, "comparable": left["basis"] == right["basis"]}
     result["interpretation"] = "Negative latency delta is faster. Evaluate quality first; lower latency with wrong/missing facts is not a quality-preserving improvement. No automatic release verdict. Repeat at least three runs per variant for timing decisions."
     return result
 

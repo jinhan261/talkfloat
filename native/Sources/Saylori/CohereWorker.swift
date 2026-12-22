@@ -55,11 +55,39 @@ actor CohereWorker {
     private var writeTask: Task<Void, Never>?
     private var reader: Task<Void, Never>?
     private var pendingCancels: Set<String> = []
+    private static let warmLimit: Duration = .seconds(180)
+    private var warm = false
+    private var retire: Task<Void, Never>?
     private static let maxAudioPackets = 64
     private var queuedAudio = 0
 
+    /// While a meeting is paused, keep the loaded model for a few minutes.
+    /// Turning this off releases an unused worker immediately.
+    func keepWarm(_ enabled: Bool) {
+        warm = enabled
+        if channels.isEmpty { release() }
+    }
+
+    private func release() {
+        retire?.cancel()
+        retire = nil
+        guard warm, process != nil else { shutdown(); return }
+        retire = Task { [weak self] in
+            do { try await Task.sleep(for: Self.warmLimit) } catch { return }
+            await self?.expire()
+        }
+    }
+
+    private func expire() {
+        guard channels.isEmpty else { return }
+        warm = false
+        shutdown()
+    }
+
     func open(_ id: String) throws -> Channel {
         try Task.checkCancellation()
+        retire?.cancel()
+        retire = nil
         if process == nil { try launch() }
         let pair = Channel.makeStream(bufferingPolicy: .bufferingOldest(40))
         pair.continuation.onTermination = { [weak self] reason in
@@ -87,12 +115,12 @@ actor CohereWorker {
 
     func close(_ id: String, error: Error = CancellationError()) {
         guard let stream = channels.removeValue(forKey: id) else { return }
-        if !channels.isEmpty {
+        if !channels.isEmpty || warm {
             pendingCancels.insert(id)
             flushCancels()
         }
         stream.finish(throwing: error)
-        if channels.isEmpty { shutdown() }
+        if channels.isEmpty { release() }
     }
 
     // If audio filled the pipe, enqueue cancellation as soon as a slot opens.
@@ -197,7 +225,7 @@ actor CohereWorker {
             return
         }
         channels.removeValue(forKey: reply.id)
-        if channels.isEmpty { shutdown() }
+        if channels.isEmpty { release() }
     }
 
     private func failed(_ task: Process, message: String) {
@@ -208,6 +236,8 @@ actor CohereWorker {
     }
 
     private func shutdown() {
+        retire?.cancel()
+        retire = nil
         writer?.finish()
         writer = nil
         writeTask?.cancel()

@@ -44,11 +44,11 @@ struct SetupView: View {
                         Label("请先将 TalkFloat 拖到「应用程序」再打开。", systemImage: "externaldrive")
                     }
                     ReadinessRow(icon: local ? "desktopcomputer" : "cloud", title: local ? "本机翻译" : "云端翻译",
-                                 detail: languageDetail, ready: ready)
+                                 detail: languageDetail, ready: ready, state: checking ? "检查中" : nil)
                     Divider()
                     ReadinessRow(icon: "speaker.wave.2", title: "会议声音",
                                  detail: "试播时请允许「仅系统录音」。不需要录屏权限，也不会使用麦克风或保存示例文字。",
-                                 ready: model.systemSignalObserved)
+                                 ready: model.systemSignalObserved, state: model.systemSignalObserved ? "已收到声音" : "尚未检测")
                     VStack(alignment: .leading, spacing: 8) {
                         Text("The meeting starts on Tuesday at ten in the morning.").font(.system(size: 14, weight: .medium))
                         Text("将播放约 11 秒英语，中文字幕会出现在浮窗中。")
@@ -101,6 +101,8 @@ struct ReadinessRow:View {
     let title:String
     let detail:String
     var ready=false
+    /// Shown in words, so the state never depends on color alone.
+    var state:String?=nil
     var body:some View{
         HStack(alignment:.top,spacing:12){
             Image(systemName:icon).font(.system(size:17)).foregroundStyle(ready ? Brand.accent:Color.secondary).frame(width:24,height:24)
@@ -108,7 +110,11 @@ struct ReadinessRow:View {
                 Text(title).font(.system(size:13,weight:.medium))
                 Text(detail).font(.system(size:12)).foregroundStyle(.secondary).lineSpacing(3).fixedSize(horizontal:false,vertical:true)
             }
-            Spacer(minLength:0)
-        }
+            Spacer(minLength:8)
+            HStack(spacing:4){
+                Image(systemName:ready ? "checkmark.circle.fill":"circle.dashed").accessibilityHidden(true)
+                Text(state ?? (ready ? "已就绪":"未就绪"))
+            }.font(.system(size:11,weight:.medium)).foregroundStyle(ready ? Brand.accent:Color.secondary).fixedSize().frame(height:24)
+        }.accessibilityElement(children:.combine)
     }
 }

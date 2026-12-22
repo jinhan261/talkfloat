@@ -27,11 +27,11 @@ enum SettingsSection:String,CaseIterable,Identifiable {
     }
     var detail: String {
         switch self {
-        case .general: return "检查声音来源，管理共享屏幕时的显示。"
+        case .general: return "检查声音来源，调节麦克风，管理共享屏幕时的显示。"
         case .appearance: return "调整字幕的布局、大小和背景。"
         case .shortcuts: return "切换到会议软件后仍可以使用。"
         case .archive: return "选择是否保留会议文字和保存位置。"
-        case .connection: return "指定翻译引擎、配置云端服务和麦克风过滤。"
+        case .connection: return "指定翻译引擎，配置云端服务。"
         case .about: return "版本、更新与问题反馈。"
         }
     }
@@ -81,8 +81,10 @@ struct SettingsView:View {
     private var general: some View {
         VStack(alignment: .leading, spacing: 17) {
             ReadinessRow(icon: "speaker.wave.2", title: model.source.name,
-                         detail: model.phase == .live ? model.inputMessage : "从菜单栏选择会议应用或所有系统声音。", ready: model.systemSignalObserved)
-            ReadinessRow(icon: "mic", title: "我的麦克风", detail: setup.microphoneAuthorized ? model.microphoneDevice : "首次打开麦克风时会请求权限。", ready: setup.microphoneAuthorized)
+                         detail: model.phase == .live ? model.inputMessage : "从菜单栏选择会议应用或所有系统声音。", ready: model.systemSignalObserved,
+                         state: model.systemSignalObserved ? "已收到声音" : "尚未检测")
+            ReadinessRow(icon: "mic", title: "我的麦克风", detail: setup.microphoneAuthorized ? model.microphoneDevice : setup.microphoneDenied ? "权限已被拒绝。请点下方「麦克风权限」，在系统设置中允许 TalkFloat。" : "首次打开麦克风时会请求权限。",
+                         ready: setup.microphoneAuthorized, state: setup.microphoneAuthorized ? "已允许" : setup.microphoneDenied ? "已拒绝" : "未请求")
             ReadinessRow(icon: model.mode.isLocal ? "desktopcomputer" : "cloud",
                          title: model.mode.isLocal ? "本机翻译" : "云端翻译",
                          detail: model.mode.isLocal ? (model.localModelsReady ? "已就绪，声音留在这台 Mac 上。" : "在声音测试中准备语言资源。") : "所选声音会上传并按用量计费。",
@@ -93,12 +95,16 @@ struct SettingsView:View {
                 Button("系统录音权限") { PermissionLinks.systemAudio() }.buttonStyle(.link)
                 Button("麦克风权限") { PermissionLinks.microphone() }.buttonStyle(.link)
             }.font(.system(size: 12))
+            MicrophoneSection(model: model, showFilter: true).modifier(CardSurface())
+            Text("麦克风跟随系统输入设备。背景声过滤可减少杂音，无法分辨说话人的身份。")
+                .font(.system(size: 12)).foregroundStyle(.secondary).lineSpacing(3)
             Divider()
             Toggle("共享屏幕保护", isOn: Binding(get: { model.shield }, set: model.setShield))
                 .toggleStyle(.switch).controlSize(.small).disabled(model.setupInProgress)
             Text("平时可以正常截图。共享整个屏幕前开启保护，字幕和会议记录窗口会在本机隐藏，翻译继续。关闭保护后点「显示字幕」恢复。")
                 .font(.system(size: 12)).foregroundStyle(.secondary).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
         }.onAppear { setup.refreshMicrophone() }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in setup.refreshMicrophone() }
     }
 
     @State private var confirmCloud = false
@@ -138,10 +144,6 @@ struct SettingsView:View {
                     Button("准备语言资源…") { model.onSetup?() }.disabled(!model.canChangeMode || model.shield)
                 }
             } else { ConnectionSettings(model: model, access: model.access) }
-            Divider()
-            MicrophoneSection(model: model, expanded: true, showFilter: true).modifier(CardSurface())
-            Text("麦克风跟随系统输入设备。背景声过滤可减少杂音，无法分辨说话人的身份。")
-                .font(.system(size: 12)).foregroundStyle(.secondary).lineSpacing(3)
         }
     }
     private var about:some View {

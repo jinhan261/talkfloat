@@ -5,8 +5,11 @@ public struct CaptionWindow: Equatable {
     /// Chronological, excluding the turn displayed in large type.
     public let history: [CaptionSegment]
     public let nextRefresh: Date?
+    /// Nil when the current turn has not been through CaptionStabilizer.
+    public let stableCharacters: Int?
 
-    public init(current: CaptionSegment? = nil, history: [CaptionSegment] = [], nextRefresh: Date? = nil) {
+    public init(current: CaptionSegment? = nil, history: [CaptionSegment] = [], nextRefresh: Date? = nil, stableCharacters: Int? = nil) {
+        self.stableCharacters = stableCharacters
         self.current = current
         self.history = history
         self.nextRefresh = nextRefresh

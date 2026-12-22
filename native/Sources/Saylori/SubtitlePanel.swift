@@ -7,6 +7,9 @@ import SayloriCore
     var dragLocked=false
     var onBrowse: (() -> Void)?
     var compact = false
+    // Points of deliberate downward scrolling before live captions are held.
+    private static let browseDistance: CGFloat = 28
+    private var browsed: CGFloat = 0
     private var dragOrigin:NSPoint?
     private var mouseOrigin=NSPoint.zero
     private var resizeOrigin:NSRect?
@@ -14,7 +17,15 @@ import SayloriCore
     override func sendEvent(_ event:NSEvent){
         switch event.type {
         case .scrollWheel:
-            if !compact && event.scrollingDeltaY < 0 { onBrowse?() }
+            if event.phase == .began || event.scrollingDeltaY > 0 { browsed = 0 }
+            // Momentum after a brush of the trackpad is not an intention to read back.
+            if !compact && event.momentumPhase == [] && event.scrollingDeltaY < 0 {
+                browsed -= event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 10
+                if browsed >= Self.browseDistance {
+                    browsed = 0
+                    onBrowse?()
+                }
+            }
         case .leftMouseDown:
             let point=event.locationInWindow
             // Let the native scroller track its own drag, even at a resize edge.

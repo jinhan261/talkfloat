@@ -28,6 +28,8 @@ class Utterance:
 
     def __init__(self, stream, model):
         self.stream = stream
+        # Replaced by serve. Previews are skipped while audio is waiting.
+        self.behind = lambda: False
         self.model = model
         self.offset = 0
         # MLX accepts one language hint, not a list. Keep the last hint on
@@ -101,7 +103,9 @@ class Utterance:
                     duration >= 8000 and self.silence >= 160 * 32):
                 self.finish()
             elif duration >= self.next_preview and self.speech >= 220 * 32 and voiced:
-                self.decode(False)
+                # Finals always run. Skipping a preview is how a slow Mac catches up.
+                if not self.behind():
+                    self.decode(False)
                 self.next_preview = duration + (640 if duration < 4000 else 800)
 
 
@@ -116,11 +120,24 @@ def load_nano(root, load, mx, np):
     return model
 
 
-def read_commands(lines):
+class Commands:
+    # About one second of one-channel audio waiting behind the decoder.
+    late = 12
+
+    def __init__(self, lines):
+        self.inbox = queue.Queue(maxsize=64)
+        self.lines = lines
+
+    def behind(self):
+        return self.inbox.qsize() > self.late
+
+    def __iter__(self):
+        return read_commands(self.lines, self.inbox)
+
+
+def read_commands(lines, inbox):
     # Keep draining the pipe during a slow decode. The queue holds at most
     # 2.56 s of two-channel 80 ms packets, then backpressure reaches Swift.
-    inbox = queue.Queue(maxsize=64)
-
     def read():
         try:
             for line in lines:
@@ -146,10 +163,12 @@ def serve(model, lines):
     # The main thread remains the only owner of the MLX model. Read commands
     # in order so finish drains all earlier PCM even after a slow generation.
     streams = {}
-    for request in read_commands(lines):
+    commands = Commands(lines)
+    for request in commands:
         key, op = request["id"], request["op"]
         if op == "open":
             streams[key] = Utterance(key, model)
+            streams[key].behind = commands.behind
             emit(key, "ready")
         elif op == "cancel":
             streams.pop(key, None)

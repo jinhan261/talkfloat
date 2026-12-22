@@ -1,6 +1,7 @@
 import Foundation
 import CoreAudio
 import AVFoundation
+import AppKit
 import AudioRing
 import os
 
@@ -78,6 +79,36 @@ public final class CoreAudioTap: @unchecked Sendable {
         _ = AudioObjectGetPropertyData(process, &a, 0, nil, &size, &pid)
         return pid
     }
+    // Safari and other WebKit apps play through a system process which shares
+    // one bundle ID across every host app. Only the responsible process tells
+    // them apart. The symbol is private, so a missing one means "unknown".
+    private static let responsiblePID: (@convention(c) (pid_t) -> pid_t)? = {
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid") else { return nil }
+        return unsafeBitCast(symbol, to: (@convention(c) (pid_t) -> pid_t).self)
+    }()
+    static func isSharedPlayer(_ bundle: String) -> Bool { bundle.hasPrefix("com.apple.WebKit.") }
+    /// The app a user would recognize as the origin of this process's sound.
+    public static func ownerID(_ process: AudioObjectID) -> String {
+        let bundle = bundleID(process)
+        guard isSharedPlayer(bundle), let responsiblePID else { return bundle }
+        let pid = processPID(process), host = responsiblePID(pid)
+        guard pid > 0, host > 0, host != pid,
+              let owner = NSRunningApplication(processIdentifier: host)?.bundleIdentifier else { return bundle }
+        return owner
+    }
+    /// A shared player's bundle ID would widen the tap to every WebKit app, so
+    /// those processes are selected one by one and never by name.
+    @available(macOS 26, *)
+    private func applyIdentity(_ desc: CATapDescription, processes: [AudioObjectID]) {
+        let names = processes.map(Self.bundleID)
+        desc.bundleIDs = Array(Set([source.id] + names.filter { !Self.isSharedPlayer($0) }))
+        desc.isProcessRestoreEnabled = !names.contains(where: Self.isSharedPlayer)
+    }
+    /// True when the source has an open output stream, even if it is silent.
+    public static func isPlaying(_ source: AudioSource) -> Bool {
+        let active = activeOutputBundles()
+        return source.id == AudioSource.system.id ? !active.isEmpty : active.contains(where: source.matches)
+    }
     /// HAL output state is a hint, never permission to switch to a broader tap.
     public static func activeOutputBundles() -> Set<String> {
         Set(processIDs().compactMap { process in
@@ -87,7 +118,7 @@ public final class CoreAudioTap: @unchecked Sendable {
             var size = UInt32(MemoryLayout<UInt32>.size)
             guard AudioObjectGetPropertyData(process, &property, 0, nil, &size, &running) == noErr,
                   running != 0 else { return nil }
-            let bundle = bundleID(process)
+            let bundle = ownerID(process)
             return bundle.isEmpty ? nil : bundle
         })
     }
@@ -126,15 +157,17 @@ public final class CoreAudioTap: @unchecked Sendable {
         self.source = source
         let ids = Self.processIDs()
         let own = ids.filter { Self.processPID($0) == getpid() }
-        let selected = ids.filter { source.matches(Self.bundleID($0)) }
+        let selected = ids.filter { source.matches(Self.ownerID($0)) }
         if source.id != "system", selected.isEmpty {
             if #unavailable(macOS 26) { throw SayError.message("请先在 \(source.name) 播放声音，再开始翻译。") }
         }
         let desc = source.id == "system" ? CATapDescription(monoGlobalTapButExcludeProcesses: own) : CATapDescription(monoMixdownOfProcesses: selected)
         desc.name = "TalkFloat System Audio"; desc.uuid = UUID(); desc.isPrivate = true; desc.muteBehavior = .unmuted
         if #available(macOS 26, *) {
-            desc.bundleIDs = source.id == "system" ? [Bundle.main.bundleIdentifier ?? "app.saylori.mac"] : Array(Set([source.id] + selected.map(Self.bundleID)))
-            desc.isProcessRestoreEnabled = true
+            if source.id == "system" {
+                desc.bundleIDs = [Bundle.main.bundleIdentifier ?? "app.saylori.mac"]
+                desc.isProcessRestoreEnabled = true
+            } else { applyIdentity(desc, processes: selected) }
         }
         description = desc; selectedProcesses = Set(selected)
         Self.log.info("Creating private process tap")
@@ -204,10 +237,10 @@ public final class CoreAudioTap: @unchecked Sendable {
 
     private func refreshProcesses() {
         guard !isStopped, tap != 0, let description else { return }
-        let ids = Set(Self.processIDs().filter { source.matches(Self.bundleID($0)) })
+        let ids = Set(Self.processIDs().filter { source.matches(Self.ownerID($0)) })
         guard ids != selectedProcesses else { return }
         description.processes = Array(ids)
-        if #available(macOS 26, *) { description.bundleIDs = Array(Set([source.id] + ids.map(Self.bundleID))) }
+        if #available(macOS 26, *) { applyIdentity(description, processes: Array(ids)) }
         var value = Unmanaged.passUnretained(description).toOpaque()
         var a = Self.address(kAudioTapPropertyDescription)
         let status = withExtendedLifetime(description) {

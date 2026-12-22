@@ -5,7 +5,7 @@ import Combine
 
 @MainActor final class SessionModel: ObservableObject {
     enum Phase: String {case idle="准备好了",checking="正在检测声音",connecting="正在连接",live="正在翻译",paused="已暂停",stopping="正在收尾",failed="翻译已停止"}
-    @Published var phase:Phase = .idle {didSet{TestDiagnostics.update(["phase":phase.rawValue]);TestDiagnostics.record("phase",["value":phase.rawValue])}}
+    @Published var phase:Phase = .idle {didSet{phaseChanged();TestDiagnostics.update(["phase":phase.rawValue]);TestDiagnostics.record("phase",["value":phase.rawValue])}}
     @Published var mode: TranslationMode = .local
     @Published private(set) var engineChoice: MeetingEngine = .automatic
     @Published var checkedModels = false
@@ -21,13 +21,34 @@ import Combine
     private var lastSpeech: Date?
     private var lastTranslation: Date?
     private var keepRecord = true
+    private var lastMicSpeech: Date?
+    private var sourceSeen = false
+    private var sourceGoneSince: Date?
+    /// Why listening stopped without the user asking. Shown until they continue.
+    @Published private(set) var pauseNote = ""
+    /// Seconds between speech and its recognition, once it is long enough to matter.
+    @Published private(set) var captionDelay = 0
+    @Published private(set) var clickThrough = false
+    /// The caption window briefly offers the record and a way back after End.
+    @Published private(set) var justEnded = false
+    private var endedTask: Task<Void, Never>?
+    private var lastEnded: MeetingRecord?
+    private var clock = ListeningClock()
+    private var liveSince: Date?
+    private var everLive = false
+    private var resumingFromPause = false
+    private var revealOnLive = false
+    private var recoveryBudget = RecoveryBudget()
+    private var stabilizer = CaptionStabilizer()
+    private var systemActivity: NSObjectProtocol?
+    var onClickThrough: ((Bool) -> Void)?
     private(set) var sampleCovered = false
     var offRecord: Bool { hasMeeting ? !keepRecord : privacy || setupInProgress }
     var onLibrary: (() -> Void)?
     var onShield: ((Bool) -> Void)?
     var onShowMenu: (() -> Void)?
     let shortcuts = MeetingShortcuts()
-    var canPresent: Bool { !shield && (hasMeeting || previewing) }
+    var canPresent: Bool { !shield && (hasMeeting || previewing || justEnded) }
     var canStartFromMenu: Bool {
         !busy && !setupInProgress && !preparingLocalModels && !updateInstallationInProgress && !archivePickerOpen && (checkedModels || !mode.isLocal)
     }
@@ -43,6 +64,7 @@ import Combine
         savePreference(choice.rawValue, forKey: "meetingEngine")
         checkNanoResources()
         mode = choice.resolve(nanoReady: cohereInstalled)
+        forgetEnded()
         notice = ""
         localModelNotice = ""
         if choice == .cloud && !reviewOnly && !configured { Task { await access.load() } }
@@ -61,6 +83,7 @@ import Combine
         if enabled {
             visible = false
             previewing = false
+            dismissEnded()
             backToLive()
             onVisibility?(false)
         }
@@ -71,7 +94,8 @@ import Combine
         guard !setupInProgress, !preparingLocalModels, !updateInstallationInProgress else { return }
         switch cmd {
         case .toggle:
-            if phase == .live || phase == .paused || phase == .connecting { Task { await stop() } }
+            if phase == .connecting && !everLive { cancelStart() }
+            else if phase == .live || phase == .paused || phase == .connecting { Task { await stop() } }
             else { requestStart() }
         case .pause:
             if phase == .live { Task { await stop(paused: true) } }
@@ -88,7 +112,102 @@ import Combine
         else { start(); if phase != .connecting { onShowMenu?() } }
     }
 
+    /// Leaving a resume halfway returns to the paused meeting. Only an explicit
+    /// End may close a record which already has text in it.
+    func cancelStart() {
+        let keep = resumingFromPause || everLive
+        Task { await stop(paused: keep) }
+    }
+
+    var recovering: Bool { phase == .connecting && everLive }
+    func listeningTime(at now: Date = Date()) -> TimeInterval { clock.elapsed(at: now) }
+
+    func setClickThrough(_ enabled: Bool) {
+        guard clickThrough != enabled else { return }
+        clickThrough = enabled
+        onClickThrough?(enabled)
+    }
+
+    private func phaseChanged() {
+        // Listening is user-visible work even while the captions are hidden.
+        let working = phase == .connecting || phase == .live || phase == .stopping
+        if working, systemActivity == nil {
+            systemActivity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "Live meeting captions")
+        } else if !working, let systemActivity {
+            ProcessInfo.processInfo.endActivity(systemActivity)
+            self.systemActivity = nil
+        }
+        if phase == .live { clock.start() } else { clock.stop() }
+        if phase != .live { captionDelay = 0 }
+        if phase == .idle || phase == .failed { setClickThrough(false) }
+    }
+
+    // MARK: After a meeting
+
+    var canContinueMeeting: Bool {
+        lastEnded != nil && archiveURL != nil && !active && meeting == nil && archiveError.isEmpty &&
+            !setupInProgress && !preparingLocalModels && !updateInstallationInProgress
+    }
+
+    /// Reopens the record which was just ended, instead of starting a second one.
+    func continueMeeting() {
+        guard canContinueMeeting, var record = lastEnded, let url = archiveURL else { return }
+        // The user may have renamed the file in the library meanwhile.
+        if let saved = try? MeetingLibrary.read(url, in: archiveDirectory) { record.title = saved.name }
+        if let ended = record.endedAt { record.pauses.append(ended) }
+        record.endedAt = nil
+        record.status = "已暂停"
+        forgetEnded()
+        meeting = record
+        hasMeeting = true
+        keepRecord = true
+        Task {
+            await archiveStore.reopen(record.id)
+            guard meeting?.id == record.id, !active else { return }
+            start(continuing: true)
+            // A refused start keeps the meeting available as a paused one.
+            if phase != .connecting { phase = .paused }
+        }
+    }
+
+    func dismissEnded() {
+        endedTask?.cancel()
+        endedTask = nil
+        guard justEnded else { return }
+        justEnded = false
+        visible = false
+        onVisibility?(false)
+    }
+
+    private func forgetEnded() {
+        dismissEnded()
+        lastEnded = nil
+    }
+
+    private func finishDisplay() {
+        backToLive()
+        guard visible, !shield, lastEnded != nil, archiveURL != nil, saveError.isEmpty,
+              !reviewOnly, TestDiagnostics.directory == nil else {
+            visible = false
+            onVisibility?(false)
+            return
+        }
+        justEnded = true
+        endedTask?.cancel()
+        endedTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            self?.dismissEnded()
+        }
+    }
+
     private var historyTask: Task<Void, Never>?
+    /// Turns which arrived while the user was reading back.
+    var unreadTurns: Int {
+        guard let pin = reviewing?.first else { return 0 }
+        let turns = captionWindow.history + [captionWindow.current].compactMap { $0 }
+        guard let index = turns.firstIndex(where: { $0.id == pin.id }) else { return turns.count }
+        return turns.count - 1 - index
+    }
     func reviewHistory() {
         guard reviewing == nil, !shield, hasMeeting, !compact, let current = displayCurrent else { return }
         // Pin the visible window immediately. Extend it from an immutable snapshot.
@@ -119,23 +238,72 @@ import Combine
         lastSignal = nil
         lastSpeech = nil
         lastTranslation = nil
+        lastMicSpeech = nil
+        sourceSeen = false
+        sourceGoneSince = nil
         hint = .starting
         let start = Date()
+        var checks = 0
         listeningTask = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 guard let self, self.phase == .live else { return }
-                let status = ListeningHint.status(now: Date(), started: start, signal: self.lastSignal,
-                    recognized: self.lastSpeech, translated: self.lastTranslation)
+                let now = Date()
+                var status = ListeningHint.status(now: now, started: start, signal: self.lastSignal,
+                    recognized: self.lastSpeech, translated: self.lastTranslation, microphone: self.lastMicSpeech)
+                if status == .silent && self.lastSignal == nil {
+                    // Asking the audio system is comparatively slow. Keep the
+                    // last answer between checks.
+                    if checks % 5 == 0 {
+                        let source = self.source
+                        let playing = await Task.detached(priority: .utility) { CoreAudioTap.isPlaying(source) }.value
+                        guard !Task.isCancelled, self.phase == .live else { return }
+                        status = playing ? .blocked : .silent
+                    } else if self.hint == .blocked { status = .blocked }
+                    checks += 1
+                }
                 if status != self.hint { self.hint = status }
+                self.watchSource(now)
+                if let reason = IdlePolicy.pauseReason(now: now, started: start,
+                    lastSpeech: [self.lastSpeech, self.lastMicSpeech].compactMap { $0 }.max(), sourceGoneSince: self.sourceGoneSince) {
+                    self.pauseUnattended(reason)
+                    return
+                }
             }
         }
     }
 
+    /// Quitting the chosen meeting app ends its sound. An app which was never
+    /// open may still be launched, so its absence alone means nothing.
+    private func watchSource(_ now: Date) {
+        guard source.id != AudioSource.system.id else { return }
+        let running = NSWorkspace.shared.runningApplications.contains { app in
+            app.bundleIdentifier.map(source.matches) == true
+        }
+        if running {
+            sourceSeen = true
+            sourceGoneSince = nil
+        } else if sourceSeen && sourceGoneSince == nil { sourceGoneSince = now }
+    }
+
+    private func pauseUnattended(_ reason: IdlePolicy.Reason) {
+        let note = reason == .silence ? "10 分钟没有人发言，已自动暂停。" : "\(source.name) 已退出，已自动暂停。"
+        Task {
+            guard phase == .live else { return }
+            await stop(paused: true)
+            if phase == .paused { pauseNote = note }
+        }
+    }
+
+    /// Permission help is only useful when this session has never heard anything.
+    var neverHeard: Bool { hint == .blocked || lastSignal == nil }
+
     var inputMessage: String {
         switch hint {
         case .starting: return "正在等待发言"
-        case .silent: return "暂时没听到声音，请检查播放和音源"
+        case .quiet: return "等待发言"
+        case .silent: return lastSignal == nil ? "还没听到声音，请检查播放和音源" : "一分钟没听到声音，请确认会议仍在播放"
+        case .blocked: return "\(source.id == AudioSource.system.id ? "有应用" : source.name)正在播放，但没有收到声音。很可能是录音权限未开启。"
         case .awaitingSpeech: return mode.isCohere ? "已收到声音，等待清晰发言" : "已收到声音，等待英语发言"
         case .translating: return "已听到发言，正在翻译"
         case .ready: return "正在翻译"
@@ -179,7 +347,17 @@ import Combine
     private func refreshCaptionWindow() {
         let recent=captions.recentSegments(limit:64)
         let readable=mode.isLocal ? recent.map{CaptionPresentation.keepingReadableTranslation($0,previous:localTranslations[$0.id])}:recent
-        let next = CaptionPresentation.window(cloud: readable, drafts: previewDrafts)
+        var next = CaptionPresentation.window(cloud: readable, drafts: previewDrafts)
+        if let current = next.current {
+            // Display only. The archive and the readable-pair cache keep every revision.
+            let frame = stabilizer.present(current)
+            next = CaptionWindow(current: frame.segment, history: next.history,
+                                 nextRefresh: [next.nextRefresh, frame.refresh].compactMap { $0 }.min(),
+                                 stableCharacters: frame.stableCharacters)
+        } else { stabilizer.reset() }
+        if next.current?.translation != captionWindow.current?.translation, let current = next.current, current.hasReadableTranslation {
+            TestDiagnostics.record("caption-display", ["id":current.id.uuidString,"origin":current.audioOrigin.rawValue,"text":current.translation,"uptime":ProcessInfo.processInfo.systemUptime])
+        }
         let oldDeadline = captionWindow.nextRefresh
         if next != captionWindow { captionWindow = next }
         guard next.nextRefresh != oldDeadline else { return }
@@ -195,7 +373,8 @@ import Combine
     }
     var displayCurrent:CaptionSegment?{captionWindow.current}
     @Published var notice=""
-    @Published var level:Float=0
+    // Diagnostics only. No view shows it, so it must not redraw any.
+    var level:Float=0
     let access=CredentialSession()
     var configured:Bool{access.credentials.isValid}
     @Published var connectionChecking=false
@@ -238,15 +417,16 @@ import Combine
     @Published var microphoneThresholdDB=NearSpeechGate.boundedThreshold(UserDefaults.standard.object(forKey:"microphoneThresholdDB") as? Double ?? NearSpeechGate.defaultThresholdDB) {
         didSet{savePreference(microphoneThresholdDB,forKey:"microphoneThresholdDB");microphone?.nearSpeechGate.setThresholdDB(microphoneThresholdDB)}
     }
-    @Published var microphoneRMSDB = -120.0
-    @Published var microphonePassing=false
+    let meter = MicrophoneMeter()
+    var microphoneRMSDB: Double { get { meter.rmsDB } set { meter.update(rmsDB: newValue) } }
+    var microphonePassing: Bool { get { meter.passing } set { meter.update(passing: newValue) } }
     var microphoneGateLabel:String {
         guard microphoneReady else{return "开始后显示实时音量"}
         if !microphoneNearField{return "过滤已关闭"}
         if microphonePassing{return microphoneRMSDB>=microphoneThresholdDB ? "正在通过":"保留起止"}
         return microphoneRMSDB>=microphoneThresholdDB ? "已过滤短促声":"低于门限 · 已过滤"
     }
-    @Published var microphoneLevel:Float=0
+    var microphoneLevel:Float=0
     @Published var microphoneDevice=MicrophoneAudio.deviceName
     @Published var microphoneNotice=""
     @Published var microphoneProcessingMode:Int?
@@ -258,7 +438,6 @@ import Combine
     func showMicrophoneModes(){guard microphoneReady else{return};MicrophoneAudio.showMicrophoneModes()}
     private var microphone:MicrophoneRoute?
     private var microphoneGeneration=UUID()
-    private var reconnects=0
     private var capture: (any MeetingOutputCapture)?
     private let systemInput: () -> any MeetingOutputCapture
     private let micInput: () -> any MeetingInputCapture
@@ -340,7 +519,11 @@ import Combine
             }
             await recoverArchive(legacy: TranscriptStore.defaultDirectory)
         }
-        sleepObserver=NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.willSleepNotification,object:nil,queue:.main){[weak self]_ in Task{@MainActor in await self?.stop(paused:true)}}
+        sleepObserver=NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.willSleepNotification,object:nil,queue:.main){[weak self]_ in Task{@MainActor in
+            guard let self, self.phase == .live else { await self?.stop(paused:true); return }
+            await self.stop(paused:true)
+            if self.phase == .paused { self.pauseNote = "电脑进入睡眠，已自动暂停。" }
+        }}
     }
     private func savePreference(_ value:Any?,forKey key:String){
         if !reviewOnly && TestDiagnostics.directory == nil {UserDefaults.standard.set(value,forKey:key)}
@@ -360,7 +543,7 @@ import Combine
         if remember{await access.persist(value)}
         connectionResult=await testConnection()
     }
-    func start(){
+    func start(continuing: Bool = false){
         guard !active,!updateInstallationInProgress,!preparingLocalModels else{return}
         guard meeting?.endedAt == nil else{notice="请先重试保存上一次记录";return}
         guard archiveLocationError.isEmpty || offRecord else{notice=archiveLocationError;return}
@@ -379,6 +562,12 @@ import Combine
             if !localModelsReady{notice="请先准备本地英语与中文模型";return}
         }
         previewing=false
+        dismissEnded()
+        pauseNote = ""
+        resumingFromPause = continuing || phase == .paused
+        revealOnLive = continuing
+        everLive = false
+        recoveryBudget = RecoveryBudget()
         if meeting == nil { beginMeeting() }
         let token=UUID();generation=token;notice="";phase = .connecting;level=0;sentFrames=0;receivedEvents=0
         operation=Task{[weak self] in await self?.connect(token)}
@@ -388,7 +577,8 @@ import Combine
         sampleCovered = false
         keepRecord = !privacy && !setupInProgress
         TestDiagnostics.suspended = !keepRecord
-        reconnects = 0
+        forgetEnded()
+        clock = ListeningClock()
         flushMarkdown = false
         previewGate = PreviewAudioGate()
         echoCanceller = ReferenceEchoCanceller(diagnostics: TestDiagnostics.directory != nil && keepRecord)
@@ -404,6 +594,7 @@ import Combine
         captions = CaptionState()
         previewDrafts = []
         localTranslations = [:]
+        stabilizer.reset()
         backToLive()
         refreshCaptionWindow()
     }
@@ -430,8 +621,10 @@ import Combine
             try await audio.start(source:selectedSource)
             TestDiagnostics.record("capture-started")
             guard token==generation,!Task.isCancelled else{audio.stop();return}
-            // One stream throughout. Pre-authentication frames are discarded, never replayed.
-            let relay=AudioRelay(service:service)
+            // One stream throughout. A cloud engine never receives audio from before
+            // it was ready. On this Mac the last few seconds are kept, so the first
+            // words after Start, Continue or a recovery are translated too.
+            let relay=AudioRelay(service:service,preroll:mode.isLocal ? 3 : 0)
             let previewGate=self.previewGate
             let echoCanceller=self.echoCanceller
             let reports = AudioMonitor<AudioSendStats> { [weak self] in self?.frameSent($0, token: token) }
@@ -457,12 +650,18 @@ import Combine
                 interruptions[i].endedAt=Date();meeting?.interruptions=interruptions
                 notice="已恢复翻译；连接中断已标在会议记录中。"
             }
-            let shouldShow = !shield && (visible || (reconnects == 0 && meeting?.pauses.isEmpty == true))
+            let shouldShow = !shield && (visible || revealOnLive || (!everLive && meeting?.pauses.isEmpty == true))
+            revealOnLive = false
+            let firstTime = !everLive
+            everLive = true
+            resumingFromPause = false
+            liveSince = Date()
             phase = .live
+            if mode.isCohere { Task { await CohereWorker.shared.keepWarm(false) } }
             monitorInput()
             visible = shouldShow
             onVisibility?(visible)
-            onLive?()
+            if firstTime { onLive?() }
             if microphoneEnabled { beginMicrophone(token) }
             receiver=Task{[weak self] in
                 do{for try await update in service.updates{
@@ -480,7 +679,12 @@ import Combine
         let fallback = engineChoice == .automatic && mode.isCohere && appleModelsReady &&
             phase == .connecting && meeting?.pauses.isEmpty == true && captions.segments.isEmpty &&
             error is CohereError
-        let recoverable=mode == .doubao && SayError.canRetry(error) && reconnects<2
+        // Permission or resource problems on a first start need the user. Once a
+        // meeting is running, restart it instead of ending it.
+        let restartable = mode.isLocal ? everLive : SayError.canRetry(error)
+        let ran = phase == .live ? liveSince.map { Date().timeIntervalSince($0) } ?? 0 : 0
+        let retryAfter = fallback || !restartable ? nil : recoveryBudget.nextDelay(ranFor: ran)
+        let resuming = resumingFromPause
         // Own the transition before the first suspension. Stop, Pause and Quit
         // join this task instead of finishing an engine which is being aborted.
         let id = UUID()
@@ -501,14 +705,14 @@ import Combine
             self.previewDrafts.removeAll { $0.audioOrigin == .system }
             self.refreshCaptionWindow()
             self.level = 0
-            await self.afterFailure(error, fallback: fallback, recoverable: recoverable, cleanupToken: id)
+            await self.afterFailure(error, fallback: fallback, retryAfter: retryAfter, resuming: resuming, cleanupToken: id)
         }
         stoppingOperation = (id, task)
         await task.value
         if stoppingOperation?.id == id { stoppingOperation = nil }
     }
 
-    private func afterFailure(_ error: Error, fallback: Bool, recoverable: Bool, cleanupToken: UUID) async {
+    private func afterFailure(_ error: Error, fallback: Bool, retryAfter: TimeInterval?, resuming: Bool, cleanupToken: UUID) async {
         if fallback {
             stoppingOperation = nil
             phase = .connecting
@@ -521,19 +725,30 @@ import Combine
             return
         }
         var interruptions=meeting?.interruptions ?? []
-        interruptions.append(MeetingInterruption(origin:.system,reason:error.localizedDescription));meeting?.interruptions=interruptions
-        TestDiagnostics.record("failure",["message":error.localizedDescription,"recoverable":recoverable])
-        if recoverable {
-            reconnects+=1;phase = .connecting
-            notice="系统声音连接中断，正在重连（\(reconnects)/2）。中断会标在记录中。"
+        // Several attempts can belong to one gap. Keep its original start.
+        if !interruptions.contains(where: { $0.origin == .system && $0.endedAt == nil }) {
+            interruptions.append(MeetingInterruption(origin:.system,reason:error.localizedDescription));meeting?.interruptions=interruptions
+        }
+        TestDiagnostics.record("failure",["message":error.localizedDescription,"recoverable":retryAfter != nil])
+        if let retryAfter {
+            phase = .connecting
+            notice="翻译中断，正在自动恢复（第 \(recoveryBudget.attempts) 次）。中断会标在记录中。"
             await saveRecord()
             guard generation == cleanupToken, phase == .connecting else { return }
             let next=UUID();generation=next
             operation=Task{[weak self] in
-                do{try await Task.sleep(for:.seconds(1))}catch{return}
+                do{try await Task.sleep(for:.seconds(retryAfter))}catch{return}
                 guard let self,self.generation==next else{return}
                 await self.connect(next)
             }
+        }else if resuming {
+            // The earlier part of this meeting is intact. Let the user try again.
+            phase = .stopping
+            await stopMicrophone()
+            notice = error.localizedDescription
+            await saveRecord(paused: true)
+            phase = .paused
+            onFailure?()
         }else{
             phase = .stopping
             await stopMicrophone()
@@ -560,14 +775,16 @@ import Combine
         if stoppingOperation?.id==id{stoppingOperation=nil}
     }
     private func performStop(paused:Bool) async {
+        // A paused meeting often continues soon. Reloading Nano each time would
+        // lose the first sentences, so its worker outlives a short pause.
+        if mode.isCohere { await CohereWorker.shared.keepWarm(paused) }
         if phase == .paused {
             if !paused {
+                pauseNote = ""
                 phase = .stopping
                 await saveRecord(ending: "已结束")
-                backToLive()
                 phase = .idle
-                visible = false
-                onVisibility?(false)
+                finishDisplay()
             }
             return
         }
@@ -601,10 +818,11 @@ import Combine
         previewDrafts=[]
         refreshCaptionWindow()
         generation=UUID();receiver?.cancel();sender=nil;receiver=nil;client=nil
-        if paused{meeting?.pauses.append(Date())}
+        if paused && !(wasConnecting && resumingFromPause) {meeting?.pauses.append(Date())}
+        resumingFromPause = false
         await saveRecord(ending:paused ? nil:"已结束",paused:paused)
         phase=paused ? .paused:.idle;level=0
-        if !paused{backToLive();visible=false;onVisibility?(false)}
+        if !paused{finishDisplay()}
     }
     private func frameSent(_ stats:AudioSendStats,token:UUID){
         guard generation==token else{return};sentFrames += 1
@@ -655,7 +873,7 @@ import Combine
         microphoneRMSDB = -120;microphonePassing=false
         route.onGate={[weak self] observation in
             guard let self,self.microphoneGeneration==micToken else{return}
-            self.microphoneRMSDB=observation.rmsDB;self.microphonePassing=observation.isPassing
+            self.meter.update(rmsDB: observation.rmsDB, passing: observation.isPassing)
             TestDiagnostics.update(["microphoneRMSDB":observation.rmsDB,"microphoneThresholdDB":observation.thresholdDB,"microphonePassing":observation.isPassing])
         }
         captions.beginStream(route.service.sessionID,origin:.microphone)
@@ -751,6 +969,7 @@ import Combine
             captions.apply(event,streamID:sessionID)
         case .local(var item):
             item.audioEpoch=streamClocks[sessionID]?.timeIntervalSince1970 ?? item.audioEpoch
+            if origin == .system && item.translation.isEmpty { measureDelay(item) }
             item.weakPlaybackLeak=weakPlaybackLeak(item);item.playbackConfidence=playbackConfidence(item)
             captions.upsertLocal(item)
             if !item.translation.isEmpty,localTranslations[item.id]?.translationFinal != true || item.translationFinal {
@@ -769,10 +988,19 @@ import Combine
             }
         }
         if origin == .microphone {
+            lastMicSpeech = Date()
             captions.classifyMicrophone(sessionID,using:weakPlaybackLeak)
             captions.measurePlayback(sessionID,using:playbackConfidence)
         }
         refreshCaptionWindow();tracePresentation();scheduleSave()
+    }
+    /// Nano reports the end of the audio it has just decoded, so its lag can be
+    /// measured. Apple may finalize a range long after the last word.
+    private func measureDelay(_ item: CaptionSegment) {
+        guard mode.isCohere, phase == .live, let epoch = item.audioEpoch else { return }
+        let delay = Date().timeIntervalSince1970 - epoch - Double(item.endMS) / 1000
+        let value = delay >= 2.5 ? Int(delay.rounded()) : 0
+        if value != captionDelay { captionDelay = value }
     }
     private func tracePresentation(){
         guard TestDiagnostics.directory != nil else{return}
@@ -866,7 +1094,11 @@ import Combine
             let written = try await archiveStore.save(record, autosaving: mayDeferExport)
             guard meeting?.id == record.id, meeting?.revision == record.revision else { return }
             if let url = written { archiveURL = url }
-            if ending != nil { meeting = nil; hasMeeting = false }
+            if ending != nil {
+                meeting = nil
+                hasMeeting = false
+                lastEnded = record.hasText ? record : nil
+            }
             saveError=""
             if record.hasText {
                 TestDiagnostics.archive(record)
@@ -889,6 +1121,7 @@ import Combine
     func setArchiveDirectory(_ url:URL) async {
         guard canChangeArchiveDirectory else{return}
         changingArchiveDirectory=true
+        forgetEnded()
         defer{changingArchiveDirectory=false}
         await recovery?.value
         let scoped=url.startAccessingSecurityScopedResource()
@@ -910,9 +1143,10 @@ import Combine
     func revealLatestArchive(){if let archiveURL{NSWorkspace.shared.activateFileViewerSelecting([archiveURL])}}
     func resetCaption(){guard canPresent else{return};visible=true;onResetCaption?()}
     func openSettings(section:SettingsSection = .appearance){settingsSection=section;showingSettings=true;onSettings?()}
-    func previewCaption(){guard !shield,!hasMeeting else{return};previewing=true;visible=true;onVisibility?(true);onPreview?()}
+    func previewCaption(){guard !shield,!hasMeeting else{return};dismissEnded();previewing=true;visible=true;onVisibility?(true);onPreview?()}
     func toggleCaption() {
         guard canPresent else { return }
+        if justEnded { dismissEnded(); return }
         visible.toggle()
         onVisibility?(visible)
         if !visible && previewing { previewing = false }

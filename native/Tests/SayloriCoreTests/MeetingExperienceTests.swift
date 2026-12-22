@@ -55,8 +55,78 @@ final class MeetingExperienceTests: XCTestCase {
         XCTAssertEqual(hint(now, nil, nil), .awaitingSpeech)
         XCTAssertEqual(hint(now, now, nil), .translating)
         XCTAssertEqual(hint(now, now, now), .ready)
-        XCTAssertEqual(hint(now.addingTimeInterval(-12), now, now), .silent)
+        XCTAssertEqual(hint(now.addingTimeInterval(-12), now, now), .quiet)
+        XCTAssertEqual(hint(now.addingTimeInterval(-61), now, now), .silent)
         XCTAssertEqual(hint(now, now.addingTimeInterval(-15), now.addingTimeInterval(-14)), .awaitingSpeech)
+    }
+
+    func testOwnMicrophoneSpeechIsNotReportedAsSilence() {
+        let now = Date()
+        func hint(_ signal: Date?, _ speech: Date?, mic: Date?) -> ListeningHint {
+            ListeningHint.status(now: now, started: now.addingTimeInterval(-90), signal: signal, recognized: speech, translated: speech, microphone: mic)
+        }
+        XCTAssertEqual(hint(nil, nil, mic: now), .ready)
+        XCTAssertEqual(hint(now.addingTimeInterval(-30), nil, mic: now), .ready)
+        XCTAssertEqual(hint(now, nil, mic: now), .ready)
+        XCTAssertEqual(hint(now.addingTimeInterval(-30), nil, mic: now.addingTimeInterval(-20)), .quiet)
+    }
+
+    func testRenameKeepsTranscriptAndRejectsChangedFiles() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("TalkFloat-Rename-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = TranscriptStore(directory: root, recoveryDirectory: root.appendingPathComponent("Recovery"))
+        var record = MeetingRecord(sourceName: "Zoom")
+        record.engine = .local
+        var item = CaptionSegment(sessionID: "fixture", startMS: 0)
+        item.source = "Budget approved."
+        item.translation = "标题：预算已通过。"
+        record.segments = [item]
+        record.status = "已结束"
+        record.endedAt = record.startedAt.addingTimeInterval(1500)
+        _ = try await store.save(record)
+        let original = try XCTUnwrap(MeetingLibrary.documents(in: root).first)
+        XCTAssertNil(original.name)
+        XCTAssertEqual(original.displayName, "Zoom")
+        XCTAssertEqual(try XCTUnwrap(original.duration), 1500, accuracy: 1)
+        let named = try MeetingLibrary.rename(original, to: "  预算\n评审 ", in: root)
+        XCTAssertEqual(named.name, "预算 评审")
+        XCTAssertEqual(named.lines, original.lines)
+        XCTAssertEqual(try MeetingLibrary.documents(in: root, query: "评审").count, 1)
+        XCTAssertThrowsError(try MeetingLibrary.rename(original, to: "Stale", in: root))
+        let again = try MeetingLibrary.rename(named, to: "周会", in: root)
+        XCTAssertEqual(again.markdown.components(separatedBy: "\n标题：周会").count, 2)
+        XCTAssertEqual(try MeetingLibrary.rename(again, to: " ", in: root).markdown, original.markdown)
+        // A continued meeting writes the chosen title back into the same file.
+        record.title = "周会"
+        XCTAssertEqual(MeetingDocument(url: named.url, markdown: record.markdown)?.name, "周会")
+    }
+
+    func testReopenedMeetingContinuesInTheSameFile() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("TalkFloat-Reopen-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = TranscriptStore(directory: root, recoveryDirectory: root.appendingPathComponent("Recovery"))
+        var record = MeetingRecord(sourceName: "Zoom")
+        var item = CaptionSegment(sessionID: "fixture", startMS: 0)
+        item.source = "First part."
+        record.segments = [item]
+        record.endedAt = Date()
+        record.status = "已结束"
+        let first = try await store.save(record)
+        record.revision += 1
+        let ignored = try await store.save(record)
+        XCTAssertNil(ignored)
+        await store.reopen(record.id)
+        item.id = UUID()
+        item.startMS = 90_000
+        item.source = "Second part."
+        record.segments.append(item)
+        record.revision += 1
+        let second = try await store.save(record)
+        XCTAssertEqual(first, second)
+        let text = try String(contentsOf: XCTUnwrap(second), encoding: .utf8)
+        XCTAssertTrue(text.contains("First part.") && text.contains("Second part."))
     }
 
     func testShortcutConflictsUsePhysicalKeyNotPrintedLabel() {

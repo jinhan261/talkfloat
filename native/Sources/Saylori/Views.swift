@@ -64,10 +64,11 @@ struct PanelView: View {
                                 .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 0)
+                        if session { ListeningTimer(model: model) }
                     }.padding(12)
-                    if model.phase == .live && model.hint == .silent {
+                    if model.phase == .live && (model.hint == .silent || model.hint == .blocked) {
                         HStack {
-                            Button("检查录音权限") { PermissionLinks.systemAudio() }
+                            if model.neverHeard { Button("检查录音权限") { PermissionLinks.systemAudio() } }
                             Spacer()
                             Button("结束并重选音源") { Task { await model.stop(); model.refreshMicrophoneDevice() } }
                         }.buttonStyle(.link).font(.system(size: 11)).padding(.leading, 46).padding(.trailing, 12).padding(.bottom, 10)
@@ -83,6 +84,10 @@ struct PanelView: View {
             if model.mode == .doubao {
                 Label("云端翻译会上传所选声音，按用量计费。", systemImage: "cloud")
                     .font(.system(size: 11.5)).foregroundStyle(.secondary)
+            }
+            if model.phase == .paused && !model.pauseNote.isEmpty {
+                Label(model.pauseNote, systemImage: "moon.zzz")
+                    .font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if !model.notice.isEmpty {
                 if model.phase == .failed || !model.active { RecoveryNotice(model: model, text: model.notice) }
@@ -107,6 +112,13 @@ struct PanelView: View {
                     Text("隐藏字幕与记录窗口").foregroundStyle(.secondary)
                     Toggle("共享保护", isOn: Binding(get: { model.shield }, set: model.setShield))
                         .labelsHidden().toggleStyle(.switch).controlSize(.mini).disabled(model.setupInProgress)
+                }.font(.system(size: 12))
+                HStack {
+                    Label("点击穿透", systemImage: "cursorarrow.rays")
+                    Spacer()
+                    Text("可点到字幕下方的窗口").foregroundStyle(.secondary)
+                    Toggle("点击穿透", isOn: Binding(get: { model.clickThrough }, set: model.setClickThrough))
+                        .labelsHidden().toggleStyle(.switch).controlSize(.mini).disabled(model.shield)
                 }.font(.system(size: 12))
             }
             if model.shield || session && !model.visible {
@@ -147,15 +159,15 @@ struct PanelView: View {
                 }.buttonStyle(PanelActionStyle(primary: model.phase == .paused))
                 Button { model.command(.toggle) } label: {
                     Text("结束翻译").frame(maxWidth: .infinity)
-                }.buttonStyle(PanelActionStyle(primary: model.phase == .live))
+                }.buttonStyle(PanelActionStyle())
             }.disabled(model.setupInProgress)
         } else if model.busy || !model.checkedModels && model.mode.isLocal {
             HStack {
                 ProgressView().controlSize(.small)
-                Text(model.phase == .stopping ? "正在完成最后一句…" : "正在准备声音与字幕…")
+                Text(model.phase == .stopping ? "正在完成最后一句…" : model.recovering ? "正在恢复翻译…" : "正在准备声音与字幕…")
                 Spacer()
                 if model.phase == .connecting && !model.setupInProgress {
-                    Button("取消") { Task { await model.stop() } }
+                    Button(model.recovering ? "暂停" : "取消") { model.cancelStart() }
                 }
             }.font(.system(size: 12)).frame(height: 38)
         } else {
@@ -170,6 +182,10 @@ struct PanelView: View {
                     }
                 }
             }.buttonStyle(PanelActionStyle(primary: true)).disabled(!model.canStartFromMenu || model.hasMeeting)
+            if model.canContinueMeeting {
+                Button("继续刚才的会议，写入同一份记录") { model.continueMeeting() }
+                    .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(Brand.accent)
+            }
         }
     }
 
@@ -202,6 +218,18 @@ struct PanelView: View {
             } label: { Image(systemName: "ellipsis").font(.system(size: 14, weight: .medium)).frame(width: 26, height: 28) }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().foregroundStyle(.secondary).help("更多").accessibilityLabel("更多")
         }
+    }
+}
+
+/// Its own clock. The rest of the panel does not redraw every second.
+private struct ListeningTimer: View {
+    let model: SessionModel
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            Text(ListeningClock.label(model.listeningTime(at: context.date)))
+                .font(.system(size: 11)).monospacedDigit().foregroundStyle(.secondary)
+                .accessibilityLabel("本场收听时长").accessibilityValue(ListeningClock.label(model.listeningTime(at: context.date)))
+        }.fixedSize()
     }
 }
 

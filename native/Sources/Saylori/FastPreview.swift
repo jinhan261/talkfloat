@@ -27,6 +27,12 @@ import SayloriCore
     private var lastResult=""
     private var lastTranslation: (source: String, text: String)?
     private var draining = false
+    // One sentence may fail without ending the meeting. Several in a row mean
+    // that the translation service itself has stopped working.
+    private static let failureLimit = 3
+    private var failures = 0
+    // Roughly four seconds. Absorbs the preroll and a short stall.
+    private static let bufferedPackets = 48
     private let packets:AsyncStream<Data>
     nonisolated private let continuation:AsyncStream<Data>.Continuation
     var onCaption:((CaptionSegment)->Void)?
@@ -35,7 +41,7 @@ import SayloriCore
     init(sessionID:String,origin:AudioOrigin,complete:Bool=false,mode:TranslationMode = .local){
         self.mode=mode
         self.sessionID=sessionID;self.origin=origin;self.complete=complete
-        let pair=AsyncStream<Data>.makeStream(bufferingPolicy:.bufferingOldest(8))
+        let pair=AsyncStream<Data>.makeStream(bufferingPolicy:.bufferingOldest(Self.bufferedPackets))
         packets=pair.stream;continuation=pair.continuation
     }
     static func available() async -> Bool {
@@ -155,7 +161,7 @@ import SayloriCore
         try await engine.prepareToAnalyze(in:format)
         try Task.checkCancellation()
         guard !ended else { throw CancellationError() }
-        let pair=AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy:.bufferingOldest(8))
+        let pair=AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy:.bufferingOldest(Self.bufferedPackets))
         resultTask=Task{[weak self] in
             do{for try await result in transcriber.results {
                 guard let self,!self.ended else{return}
@@ -227,9 +233,16 @@ import SayloriCore
                     if let cached = lastTranslation, cached.source == text && !value.sourceFinal {
                         target = cached.text
                     } else {
-                        target = try await translatedText(text, final: value.sourceFinal)
+                        do { target = try await translatedText(text, final: value.sourceFinal) }
+                        catch {
+                            // A newer draft replaces a failed one anyway. A final has no successor.
+                            guard value.sourceFinal, !(error is CancellationError), !Task.isCancelled, !ended else { throw error }
+                            try await Task.sleep(for: .milliseconds(250))
+                            target = try await translatedText(text, final: true)
+                        }
                         lastTranslation = (text, target)
                     }
+                    failures = 0
                     guard !Task.isCancelled,!ended else{break}
                     if !complete,let newer=pending,newer.startMS>value.endMS+800{continue}
                     var translated=value
@@ -241,7 +254,14 @@ import SayloriCore
                     TestDiagnostics.record("local-translation",["session":sessionID,"origin":origin.rawValue,"startMS":value.startMS,"endMS":value.endMS,"source":value.source,"text":translated.translation,"final":translated.translationFinal,"uptime":ProcessInfo.processInfo.systemUptime,"translateMS":Date().timeIntervalSince(lastRequest)*1000,"pending":queue.count])
                     onCaption?(translated)
                     if queue.count == 0 && pending == nil { break }
-                }catch{if !Task.isCancelled{fail("本地中文翻译已停止："+error.localizedDescription)};break}
+                }catch{
+                    guard !Task.isCancelled, !ended else { break }
+                    failures += 1
+                    TestDiagnostics.record("local-translation-retry", ["origin": origin.rawValue, "failures": failures])
+                    // The recognized English is already on screen and in the record.
+                    if failures >= Self.failureLimit { fail("本地中文翻译已停止："+error.localizedDescription); break }
+                    if queue.count == 0 && pending == nil { break }
+                }
             }
             translationTask=nil
         }

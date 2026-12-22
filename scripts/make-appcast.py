@@ -22,6 +22,7 @@ def main():
     p.add_argument('--build', required=True, type=int)
     p.add_argument('--url', required=True)
     p.add_argument('--signature', required=True)
+    p.add_argument('--notes', required=True, help='Reviewed release notes shown in the update window')
     p.add_argument('--output', type=Path, default=Path('docs/updates/appcast.xml'))
     p.add_argument('--test-local', action='store_true', help='Allow loopback URL for a local upgrade test only')
     a = p.parse_args()
@@ -50,7 +51,7 @@ def main():
     ET.SubElement(item, f'{{{SPARKLE}}}version').text = str(a.build)
     ET.SubElement(item, f'{{{SPARKLE}}}shortVersionString').text = a.version
     ET.SubElement(item, f'{{{SPARKLE}}}minimumSystemVersion').text = '14.2'
-    ET.SubElement(item, 'description').text = '首次设置与声音测试；独立设置窗口；安全更新；更轻量的菜单和字幕。安装前请结束并保存当前会话。本地模型仍要求 macOS 26.4+。'
+    ET.SubElement(item, 'description').text = a.notes
     ET.SubElement(item, 'enclosure', url=a.url, length=str(a.asset.stat().st_size), type='application/octet-stream', **{f'{{{SPARKLE}}}edSignature': a.signature, f'{{{SPARKLE}}}os':'macos'})
     ET.indent(root, space='  ')
     a.output.parent.mkdir(parents=True, exist_ok=True)

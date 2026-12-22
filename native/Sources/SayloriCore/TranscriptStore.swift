@@ -25,6 +25,9 @@ public actor TranscriptStore {
         try FileManager.default.removeItem(at:probe)
         directory=url
     }
+    /// The user chose to continue a meeting which was just ended. Later
+    /// revisions of the same record may be written again.
+    public func reopen(_ id: UUID) { completed.remove(id) }
     private func checkpointURL(_ id:UUID)->URL{recoveryDirectory.appendingPathComponent(id.uuidString).appendingPathExtension("plist")}
     private func writePrivate(_ data:Data,to url:URL)throws{
         try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])

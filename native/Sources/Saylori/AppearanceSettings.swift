@@ -35,7 +35,7 @@ struct AppearanceSettings:View {
                         .accessibilityLabel("背景不透明度").controlSize(.small)
                 }.padding(12)
                 Divider().padding(.horizontal,12)
-                HStack{Text("文字大小");Spacer();ChoiceStrip(title:"字幕字号",options:[(24.0,"小"),(30.0,"中"),(36.0,"大")],selection:$model.fontSize).frame(width:138)}.padding(.horizontal,12).padding(.vertical,9)
+                HStack{Text("文字大小");Spacer();ChoiceStrip(title:"字幕字号",options:[(24.0,"小"),(30.0,"中"),(36.0,"大"),(44.0,"特大")],selection:$model.fontSize).frame(width:184)}.padding(.horizontal,12).padding(.vertical,9)
                 Divider().padding(.horizontal,12)
                 HStack {
                     Text("字幕布局")

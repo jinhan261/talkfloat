@@ -1,5 +1,9 @@
 # TalkFloat 发布方案与当前差距
 
+## 2026-12-22 源码 1.0.4 build 52
+
+会议自动恢复、自动暂停、Safari 音源、字幕稳定与会议记录改名。只更新了源码和测试，尚未打包、签名、安装或发布。公开更新源仍停在 0.9.0，落后于已发布的 0.9.2，需要用钥匙串中的私钥签名后更新。
+
 ## 2026-12-17 本机修复版 1.0.3 build 51
 
 会议稳定性、记录恢复与本地数字检查。旧版 1.0.2 build 50 已备份，1.0.3 已用相同 Developer ID 签名并在本机启动。ZIP 和 dSYM 已核对。未提交公证、发布、推送或更改公共更新渠道。
@@ -148,8 +152,8 @@ brew upgrade --cask talkfloat
 
 1. 使用稳定 Developer ID 构建 App，提交 App ZIP 公证；Accepted 后给 App 绑定票据，再打包并公证 DMG。不要修改已签名最终包。
 2. 首次发布者用 Sparkle 的 generate_keys 在自己钥匙串生成更新密钥；fork 项目必须使用自己的公钥、私钥和更新地址，不能沿用本仓库渠道。当前发布私钥不进仓库。
-3. 对最终 DMG 执行 `sign_update --account talkfloat-updates -p PATH`，保存输出的公开签名。用 `scripts/make-appcast.py PATH --version VERSION --build BUILD --url 固定Release附件URL --signature 签名` 生成 appcast。
-4. 创建并上传 GitHub Release，验证附件哈希和无需登录可下载；随后提交 `docs/updates/appcast.xml`。当前 feed 是开源预览通道，用户确认后才安装；不按 GitHub 的 latest 重定向下载。
+3. 对最终 DMG 执行 `sign_update --account talkfloat-updates -p PATH`，保存输出的公开签名。用 `scripts/make-appcast.py PATH --version VERSION --build BUILD --url 固定Release附件URL --signature 签名 --notes 更新说明` 生成 appcast。
+4. 创建并上传 GitHub Release，验证附件哈希和无需登录可下载；随后提交 `docs/updates/appcast.xml`，并运行 `python3 scripts/check-update-feed.py`，确认更新源不落后于 README 提供的版本。当前 feed 是开源预览通道，用户确认后才安装；不按 GitHub 的 latest 重定向下载。
 5. 从前一版本验证发现更新、签名校验、安装重启、偏好/记录保留；签名损坏时必须拒绝。记录测试系统和未覆盖场景。
 
 0.8.x 没有 Sparkle，需要手动安装一次 0.9.0。更新私钥遗失不能简单换公钥继续服务旧版，必须按 Sparkle 的密钥迁移方案处理。

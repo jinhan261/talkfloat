@@ -33,6 +33,21 @@ final class AudioRelayTests:XCTestCase {
         XCTAssertEqual(sent?.audioEndMS,80)
         XCTAssertEqual(try XCTUnwrap(sent).streamStartedUptime,9.82,accuracy:0.001)
     }
+    func testPrerollKeepsOnlyTheLastSecondsInOrderAndTheirClock() async throws {
+        let sender=RecordingSender(),clock=TestClock(0)
+        let relay=AudioRelay(service:sender,preroll:0.24,uptime:{clock.read()})
+        for i in 0..<5 {
+            let dropped=try await relay.forward(AudioPacket(data:Data(repeating:UInt8(i),count:2560),queuedAt:Double(i)*0.08))
+            XCTAssertNil(dropped)
+        }
+        await relay.enable()
+        clock.set(0.4)
+        let stats=try await relay.forward(AudioPacket(data:Data(repeating:5,count:2560),queuedAt:0.4))
+        let packets=await sender.packets
+        XCTAssertEqual(packets.map{$0[0]},[2,3,4,5])
+        XCTAssertEqual(stats?.audioEndMS,320)
+        XCTAssertEqual(try XCTUnwrap(stats).streamStartedUptime,0.08,accuracy:0.001)
+    }
     func testStalePacketFailsBeforeItReachesTransport() async throws {
         let sender=RecordingSender(),relay=AudioRelay(service:sender,uptime:{0.4})
         await relay.enable()

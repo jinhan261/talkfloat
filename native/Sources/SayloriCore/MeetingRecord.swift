@@ -32,14 +32,18 @@ public struct MeetingRecord: Codable, Sendable {
     }
     public var engine: Engine?
     public var sourceName: String
+    /// Chosen by the user. Older records have none.
+    public var title: String?
     public var segments: [CaptionSegment] = []
     public var pauses: [Date] = []
     public var interruptions:[MeetingInterruption]?
     public init(sourceName: String) { self.sourceName=sourceName }
     public var hasText: Bool { segments.contains{!$0.source.isEmpty || !$0.translation.isEmpty} }
     public var markdown: String {
-        let formatter=DateFormatter(); formatter.dateFormat="yyyy-MM-dd HH:mm:ss"
-        var rows=["# TalkFloat · 英中会议记录", "", "开始：\(formatter.string(from:startedAt))", "音源：\(sourceName)", "状态：\(status)", ""]
+        let formatter=DateFormatter(); formatter.locale=Locale(identifier:"en_US_POSIX"); formatter.dateFormat="yyyy-MM-dd HH:mm:ss"
+        var rows=["# TalkFloat · 英中会议记录", "", "开始：\(formatter.string(from:startedAt))", "音源：\(sourceName)", "状态：\(status)"]
+        if let title, !title.isEmpty { rows.append("标题：\(title)") }
+        rows.append("")
         if let engine{rows += ["翻译模式：\(engine.title)", ""]}
         if let endedAt { rows += ["结束：\(formatter.string(from:endedAt))", ""] }
         rows += ["仅保存已收到的原文与译文，不保存录音。暂停期间不收听；未定稿内容保留并标注。", ""]

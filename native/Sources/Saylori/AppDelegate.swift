@@ -75,7 +75,13 @@ import SayloriCore
                 self?.panel.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)
             }
         }
-        model.onFailure={[weak self] in self?.showPopover()}
+        model.onFailure={[weak self] in
+            // With sharing protection on, other people may be watching this
+            // screen. The menu bar title reports the failure instead.
+            guard let self, !self.model.shield else { return }
+            self.showPopover()
+        }
+        model.onClickThrough = { [weak self] enabled in self?.panel.ignoresMouseEvents = enabled }
         model.onResetCaption={[weak self] in self?.resetPanel();self?.panel.orderFrontRegardless()}
         model.onLive = { [weak self] in
             guard let self else { return }
@@ -112,7 +118,7 @@ import SayloriCore
         Publishers.CombineLatest3(model.$phase, model.$visible, model.$microphoneReady)
             .sink { [weak self] phase, visible, mic in
                 let listening = mic ? "翻译中 · 麦克风" : "翻译中"
-                self?.status.button?.title = phase == .live && !visible ? " " + listening : (phase == .paused ? " 已暂停" : "")
+                self?.status.button?.title = phase == .live && !visible ? " " + listening : (phase == .paused ? " 已暂停" : phase == .failed ? " 翻译已停止" : "")
                 self?.status.button?.toolTip = phase == .live ? (visible ? listening : "字幕已收起 · " + listening) : phase.rawValue
                 self?.status.button?.setAccessibilityValue(phase == .live ? listening : phase.rawValue)
             }.store(in: &subscriptions)

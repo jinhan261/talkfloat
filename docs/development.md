@@ -144,6 +144,6 @@ Chrome 测试先确认标签页实际有声：自动化工具可能将测试标�
 
 SwiftPM 固定 Sparkle 2.10.1，提交 Package.resolved。构建脚本嵌入完整 Framework，按叶子到外层签名各 helper/XPC。Developer ID 版本启用 Hardened Runtime 与时间戳；本机 ad-hoc 构建仅供开发，不作为正式发布。
 
-发布更新必须使用 App 的 SUPublicEDKey 对应私钥签名最终安装包。私钥保留钥匙串，不存仓库或日志；公证完成和票据绑定后再生成 Ed25519 签名，之后不能修改包内容。用 scripts/make-appcast.py 生成固定版本下载地址的 feed，上传 Release 附件并验证公开可下载后再提交 feed。完整步骤见 distribution.md。
+发布更新必须使用 App 的 SUPublicEDKey 对应私钥签名最终安装包。私钥保留钥匙串，不存仓库或日志；公证完成和票据绑定后再生成 Ed25519 签名，之后不能修改包内容。用 scripts/make-appcast.py 生成固定版本下载地址的 feed，上传 Release 附件并验证公开可下载后再提交 feed。提交后运行 `python3 scripts/check-update-feed.py`，README 提供的版本与更新源不一致时会报错。完整步骤见 distribution.md。
 
 验收覆盖：首次设置退出/取消、权限拒绝与静音说明、模型准备取消、样音三句中英定稿且无试播存档、设置键盘操作、选择菜单展开样式、字幕最小尺寸；更新需验证有效签名升级、被修改安装包拒绝、会话中/暂停/存档失败/目录面板打开时不可安装，以及升级后偏好和记录保留。干净 Mac、模型首次下载、旧系统和耳机热插拔没有实测时须如实标记。

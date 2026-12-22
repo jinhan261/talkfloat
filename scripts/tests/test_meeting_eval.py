@@ -97,6 +97,17 @@ class MeetingEvalTests(unittest.TestCase):
         self.assertEqual(report["quality"]["numbers"]["omission_rate"], 1)
         self.assertEqual(report["quality"]["all"]["correct_rate"], 0)
 
+    def test_rewrites_ignore_growth_and_prefer_displayed_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            def write(kind, texts):
+                rows = [dict(kind=kind, origin="system", id="a", text=t) for t in texts]
+                (out / "events.ndjson").write_text("\n".join(json.dumps(r) for r in rows))
+            write("caption-update", ["我们需要。", "我们需要数据", "他们需要数据"])
+            self.assertEqual(ev.rewrites(out), {"basis": "drafts", "changes": 2, "rewrites": 1, "erased_characters": 6})
+            write("caption-display", ["我们需要", "我们需要数据"])
+            self.assertEqual(ev.rewrites(out), {"basis": "displayed", "changes": 1, "rewrites": 0, "erased_characters": 0})
+
     def test_wrong_number_is_incorrect_not_omitted(self):
         out = self.run_fixture(); self.finish_review(out, "incorrect")
         report = ev.score_run(self.corpus_path, out)

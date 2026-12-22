@@ -7,6 +7,9 @@ public struct MeetingDocument: Identifiable, Equatable, Sendable {
     public let started: String
     public let source: String
     public let status: String
+    /// User-chosen title, when there is one.
+    public let name: String?
+    public let ended: String?
     public let markdown: String
     public let lines: [String]
     public var id: URL { url }
@@ -21,10 +24,25 @@ public struct MeetingDocument: Identifiable, Equatable, Sendable {
         started = String(rows[2].dropFirst(3))
         source = String(rows[3].dropFirst(3).prefix(while: { $0 != "；" }))
         status = String(rows[4].dropFirst(3))
+        // Only the header can carry these. A transcript line may look the same.
+        let header = rows.prefix(while: { !$0.hasPrefix("## ") })
+        name = header.first { $0.hasPrefix("标题：") }.map { String($0.dropFirst(3)) }
+        ended = header.first { $0.hasPrefix("结束：") }.map { String($0.dropFirst(3)) }
         lines = Array(rows.drop(while: { !$0.hasPrefix("## ") }).filter { !$0.isEmpty })
     }
 
-    public var title: String { "\(started.prefix(16)) · \(source)" }
+    public var displayName: String { name ?? source }
+    public var title: String { "\(started.prefix(16)) · \(displayName)" }
+    public var day: String { String(started.prefix(10)) }
+    /// Wall-clock length, including pauses.
+    public var duration: TimeInterval? {
+        guard let ended else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        guard let first = formatter.date(from: started), let last = formatter.date(from: ended), last >= first else { return nil }
+        return last.timeIntervalSince(first)
+    }
     public var isClosed: Bool {
         status != "进行中" && status != "已暂停" && markdown.contains("\n结束：")
     }
@@ -62,6 +80,24 @@ public enum MeetingLibrary {
             throw CocoaError(.fileReadCorruptFile)
         }
         return document
+    }
+
+    /// Rewrites one header line. The transcript itself is copied unchanged.
+    @discardableResult
+    public static func rename(_ document: MeetingDocument, to name: String, in directory: URL) throws -> MeetingDocument {
+        let url = URL(fileURLWithPath: document.url.path)
+        guard document.isClosed, try read(url, in: directory) == document else {
+            throw SayError.message("这份记录已更改，请刷新后重试。")
+        }
+        let value = String(name.components(separatedBy: .newlines).joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+        var rows = document.markdown.components(separatedBy: "\n")
+        let body = rows.firstIndex { $0.hasPrefix("## ") } ?? rows.count
+        if let old = rows[..<body].firstIndex(where: { $0.hasPrefix("标题：") }) { rows.remove(at: old) }
+        if !value.isEmpty { rows.insert("标题：" + value, at: 5) }
+        try Data(rows.joined(separator: "\n").utf8).write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        return try read(url, in: directory)
     }
 
     public static func moveToTrash(_ document: MeetingDocument, in directory: URL) throws {

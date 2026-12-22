@@ -120,6 +120,29 @@ class CohereModeTests(unittest.TestCase):
             call("mic", "final", text="Approved", start=3000, end=4000),
         ])
 
+    def test_backlog_skips_previews_but_never_a_final(self):
+        import types
+        class Samples(list):
+            def astype(self, _): return self
+        np = types.SimpleNamespace(frombuffer=lambda *a, **k: Samples([1000] * 320), dot=lambda a, b: 1e9, float32=float)
+        for behind, previews in [(False, True), (True, False)]:
+            stream = self.worker.Utterance("system", Mock())
+            stream.behind = lambda value=behind: value
+            calls = []
+            stream.decode = calls.append
+            with patch.dict(sys.modules, {"numpy": np}):
+                stream.feed(bytes(self.worker.Utterance.frame * 100))
+            self.assertEqual(False in calls, previews)
+            stream.finish()
+            self.assertIn(True, calls)
+
+    def test_command_queue_reports_backlog(self):
+        commands = self.worker.Commands([])
+        self.assertFalse(commands.behind())
+        for _ in range(self.worker.Commands.late + 1):
+            commands.inbox.put("x")
+        self.assertTrue(commands.behind())
+
     def test_delayed_packets_after_cancel_or_finish_leave_other_channel_intact(self):
         self.worker.emit = Mock()
         mic, system = Mock(), Mock()

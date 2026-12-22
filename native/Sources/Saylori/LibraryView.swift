@@ -15,6 +15,10 @@ struct LibraryView: View {
     @State private var trashCandidate: MeetingDocument?
     @State private var copied: URL?
     @State private var exporting = false
+    @State private var match = 0
+    @State private var matches = 0
+    @State private var renaming: MeetingDocument?
+    @State private var newTitle = ""
     var examples: [MeetingDocument] = []
     private var current: MeetingDocument? { documents.first { $0.url == selected } }
 
@@ -23,7 +27,7 @@ struct LibraryView: View {
             HStack(spacing: 12) {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("搜索日期、应用或会议内容", text: $query).textFieldStyle(.plain)
+                    TextField("搜索日期、标题、应用或会议内容", text: $query).textFieldStyle(.plain)
                     if !query.isEmpty {
                         Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain)
                             .foregroundStyle(.secondary).accessibilityLabel("清除搜索")
@@ -42,21 +46,10 @@ struct LibraryView: View {
                 HStack(spacing: 0) {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 4) {
-                            ForEach(documents) { doc in
-                                Button { selected = doc.url } label: {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        HStack {
-                                            Text(doc.source).lineLimit(1).font(.system(size: 12, weight: .medium))
-                                                .foregroundStyle(selected == doc.url ? Brand.accent : .primary)
-                                            Spacer(minLength: 2)
-                                            Text(String(doc.started.dropFirst(5).prefix(11))).font(.system(size: 11))
-                                                .monospacedDigit().foregroundStyle(.secondary).fixedSize()
-                                        }
-                                        Text(doc.excerpt(query)).font(.system(size: 12)).lineLimit(2)
-                                            .foregroundStyle(.secondary).lineSpacing(2)
-                                    }.padding(11).frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(selected == doc.url ? Brand.accent.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 9))
-                                }.buttonStyle(QuietButtonStyle()).accessibilityValue(selected == doc.url ? "已选中" : "")
+                            ForEach(days) { group in
+                                Text(dayTitle(group.id)).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                                    .padding(.horizontal, 11).padding(.top, 8).accessibilityAddTraits(.isHeader)
+                                ForEach(group.items) { doc in row(doc) }
                             }
                         }.padding(8)
                     }.frame(width: 244)
@@ -77,16 +70,44 @@ struct LibraryView: View {
                 Button("移到废纸篓", role: .destructive) { trash(doc) }
                 Button("取消", role: .cancel) {}
             } message: { doc in Text("“\(doc.title)”对应的会议文件也会从记录文件夹移走。") }
+            .alert("会议标题", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { doc in
+                TextField(doc.source, text: $newTitle)
+                Button("保存") { rename(doc, to: newTitle) }
+                Button("取消", role: .cancel) {}
+            } message: { _ in Text("标题写入这份 Markdown 记录。留空则恢复为音源名称。") }
+    }
+
+    private func row(_ doc: MeetingDocument) -> some View {
+        Button {
+            if selected != doc.url { match = 0 }
+            selected = doc.url
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(doc.displayName).lineLimit(1).font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(selected == doc.url ? Brand.accent : .primary)
+                    Spacer(minLength: 2)
+                    Text(String(doc.started.dropFirst(11).prefix(5))).font(.system(size: 11))
+                        .monospacedDigit().foregroundStyle(.secondary).fixedSize()
+                }
+                Text(doc.excerpt(query)).font(.system(size: 12)).lineLimit(2)
+                    .foregroundStyle(.secondary).lineSpacing(2)
+            }.padding(11).frame(maxWidth: .infinity, alignment: .leading)
+                .background(selected == doc.url ? Brand.accent.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 9))
+        }.buttonStyle(QuietButtonStyle()).accessibilityValue(selected == doc.url ? "已选中" : "")
+            .contextMenu { Button("修改标题…") { beginRename(doc) } }
     }
 
     private func detail(_ doc: MeetingDocument) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 7) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(doc.source).font(.system(size: 16, weight: .semibold)).lineLimit(1)
-                    Text(doc.started + " · " + doc.status).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    Text(doc.displayName).font(.system(size: 16, weight: .semibold)).lineLimit(1)
+                    Text([doc.name == nil ? nil : doc.source, doc.started, length(doc), doc.status].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 }
                 Spacer()
+                if !query.isEmpty { matchControls }
+                PanelIcon(icon: "pencil", label: "修改标题…") { beginRename(doc) }
                 PanelIcon(icon: copied == doc.url ? "checkmark" : "doc.on.doc", label: "复制全文") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(doc.markdown, forType: .string)
@@ -98,38 +119,67 @@ struct LibraryView: View {
                     .disabled(doc.url == model.archiveURL && (model.hasMeeting || !model.archiveError.isEmpty))
             }
             Divider()
-            ScrollViewReader { reader in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 7) {
-                        ForEach(doc.lines.indices, id: \.self) { index in
-                            let line = doc.lines[index]
-                            let header = line.hasPrefix("##")
-                            let raw = line.hasPrefix("原文")
-                            Text(display(line)).textSelection(.enabled)
-                                .font(.system(size: header ? 11 : raw ? 13 : 15, weight: header ? .medium : .regular))
-                                .foregroundStyle(header && line.contains("麦克风") ? Brand.microphone : header || raw ? .secondary : .primary)
-                                .lineSpacing(3).padding(.top, header ? 13 : 0)
-                                .background(matches(line) ? Brand.accent.opacity(0.12) : Color.clear)
-                                .frame(maxWidth: .infinity, alignment: .leading).id(index)
-                        }
-                    }.padding(.bottom, 14)
-                }.onChange(of: query, initial: true) { _, _ in
-                    if let first = doc.lines.firstIndex(where: matches) { reader.scrollTo(first, anchor: .center) }
-                }
+            TranscriptText(document: doc, query: query, match: match) { count in
+                matches = count
+                if match >= count { match = 0 }
             }
         }.padding(18).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).background(Brand.card)
+            .onChange(of: query) { _, _ in match = 0 }
     }
 
-    private func matches(_ line: String) -> Bool { !query.isEmpty && line.localizedStandardContains(query) }
-
-    private func display(_ line: String) -> String {
-        if line.hasPrefix("##") {
-            return line.replacingOccurrences(of: "#", with: "").trimmingCharacters(in: .whitespaces)
-                .replacingOccurrences(of: "系统声音", with: "会议声音")
-                .replacingOccurrences(of: "麦克风声音", with: "我的麦克风")
+    private var matchControls: some View {
+        HStack(spacing: 2) {
+            Text(matches == 0 ? "正文无匹配" : "\(match + 1)/\(matches)").font(.system(size: 11)).monospacedDigit().foregroundStyle(.secondary)
+            PanelIcon(icon: "chevron.up", label: "上一处匹配") { match = (match - 1 + matches) % matches }
+                .disabled(matches < 2).keyboardShortcut("g", modifiers: [.command, .shift])
+            PanelIcon(icon: "chevron.down", label: "下一处匹配") { match = (match + 1) % matches }
+                .disabled(matches < 2).keyboardShortcut("g", modifiers: .command)
         }
-        if line.hasPrefix("原文：") || line.hasPrefix("中文：") { return String(line.dropFirst(3)) }
-        return line
+    }
+
+    private struct Day: Identifiable {
+        let id: String
+        var items: [MeetingDocument]
+    }
+    /// Newest day first, in the order the index already uses.
+    private var days: [Day] {
+        var result: [Day] = []
+        for doc in documents {
+            if result.last?.id == doc.day { result[result.count - 1].items.append(doc) }
+            else { result.append(Day(id: doc.day, items: [doc])) }
+        }
+        return result
+    }
+
+    private func dayTitle(_ day: String) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        guard let date = formatter.date(from: day) else { return day }
+        if Calendar.current.isDateInToday(date) { return "今天" }
+        if Calendar.current.isDateInYesterday(date) { return "昨天" }
+        return day
+    }
+
+    private func length(_ doc: MeetingDocument) -> String? {
+        guard let seconds = doc.duration else { return nil }
+        let minutes = Int(seconds / 60)
+        if minutes < 1 { return "不到 1 分钟" }
+        return minutes < 60 ? "\(minutes) 分钟" : "\(minutes / 60) 小时 \(minutes % 60) 分钟"
+    }
+
+    private func beginRename(_ doc: MeetingDocument) {
+        newTitle = doc.name ?? ""
+        renaming = doc
+    }
+
+    private func rename(_ doc: MeetingDocument, to title: String) {
+        guard !model.shield else { return }
+        do {
+            let updated = try MeetingLibrary.rename(doc, to: title, in: model.archiveDirectory)
+            if let index = documents.firstIndex(where: { $0.url == doc.url }) { documents[index] = updated }
+            refresh = UUID()
+        } catch { message = "无法修改标题，请刷新并检查文件权限。" }
     }
 
     private struct LibraryRequest: Equatable {
