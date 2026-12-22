@@ -52,14 +52,20 @@ import SayloriCore
         showPopover()
     }
     private func prepareEngine() async -> Bool {
-        if let i=CommandLine.arguments.firstIndex(of:"--engine"),CommandLine.arguments.count>i+1,
-           let value=TranslationMode(rawValue:CommandLine.arguments[i+1]){model.setMode(value)}
+        if let i = CommandLine.arguments.firstIndex(of: "--engine") {
+            guard CommandLine.arguments.count > i + 1,
+                  let value = TranslationMode(selection: CommandLine.arguments[i + 1]) else {
+                TestDiagnostics.update(["stage":"failed", "error":"Unknown engine"])
+                return false
+            }
+            model.setMode(value)
+        }
         for _ in 0..<300 {
-            if model.mode == .local ? model.localModelsReady:!model.access.working{break}
+            if model.mode.isLocal ? model.localModelsReady:!model.access.working{break}
             try? await Task.sleep(for:.milliseconds(200))
         }
-        guard model.canStart,model.mode != .local || model.localModelsReady else{
-            TestDiagnostics.update(["stage":"failed","error":model.mode == .local ? "Local models unavailable":"Credentials unavailable"]);return false
+        guard model.canStart,!model.mode.isLocal || model.localModelsReady else{
+            TestDiagnostics.update(["stage":"failed","error":model.mode.isLocal ? "Local models unavailable":"Credentials unavailable"]);return false
         }
         TestDiagnostics.update(["engine":model.mode.rawValue]);return true
     }
@@ -162,7 +168,7 @@ import SayloriCore
         showPopover()
     }
     private func waitForLive() async->Bool{
-        for _ in 0..<150{
+        for _ in 0..<(model.mode.isCohere ? 310 : 150){
             if model.phase == .live{return true}
             if model.phase == .failed{TestDiagnostics.update(["stage":"failed","error":model.notice]);showPopover();return false}
             try? await Task.sleep(for:.milliseconds(200))

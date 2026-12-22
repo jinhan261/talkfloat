@@ -35,6 +35,17 @@ public struct CaptionState: Sendable {
     public var isFinal: Bool { storage.last(where:{!$0.translation.isEmpty})?.translationFinal ?? false }
     public var previous: String { storage.reversed().lazy.filter{!$0.translation.isEmpty}.dropFirst().first?.translation ?? "" }
     public var context: [CaptionSegment] { Array(recentSegments(limit:4).dropLast()) }
+    // Keep the slot so a late translation of the same draft cannot reappear.
+    // Empty slots are excluded from both presentation and persistence.
+    @discardableResult
+    public mutating func withdrawDraft(_ id: UUID, sessionID: String) -> Bool {
+        guard let index = storage.lastIndex(where: { $0.id == id && $0.sessionID == sessionID }),
+              !storage[index].sourceFinal, !storage[index].translationFinal else { return false }
+        storage[index].source = ""
+        storage[index].translation = ""
+        storage[index].sourceFinal = true
+        return true
+    }
     /// Full local snapshots have stable IDs; a delayed draft cannot overwrite a final.
     public mutating func upsertLocal(_ value:CaptionSegment){
         guard !PreviewText.normalized(value.source+value.translation).isEmpty else{return}

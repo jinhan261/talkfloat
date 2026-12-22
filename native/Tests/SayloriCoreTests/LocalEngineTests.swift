@@ -6,6 +6,41 @@ final class LocalEngineTests:XCTestCase {
         var s=CaptionSegment(sessionID:"local",startMS:start)
         s.source=text;s.sourceFinal=final;s.provisional=true;return s
     }
+    func testThreeRecognitionChoicesAndCloudBoundary() {
+        XCTAssertEqual(TranslationMode.allCases, [.local, .cohereNano, .doubao])
+        XCTAssertEqual(TranslationMode.allCases.map(\.label), ["Apple 本地", "Cohere Nano", "豆包云端"])
+        XCTAssertEqual(TranslationMode.allCases.filter(\.requiresCredentials), [.doubao])
+        XCTAssertEqual(TranslationMode.allCases.filter(\.isLocal), [.local, .cohereNano])
+        XCTAssertEqual(TranslationMode.allCases.filter(\.isCohere), [.cohereNano])
+        XCTAssertNil(TranslationMode(rawValue: "cohere"))
+        XCTAssertNil(TranslationMode(selection: "unknown"))
+        for mode in TranslationMode.allCases {
+            XCTAssertEqual(MeetingRecord.Engine(mode).rawValue, mode.rawValue)
+        }
+    }
+    func testCommandLineAcceptsOldCohereChoice() {
+        XCTAssertEqual(TranslationMode(selection: "cohere"), .cohereNano)
+        for mode in TranslationMode.allCases {
+            XCTAssertEqual(TranslationMode(selection: mode.rawValue), mode)
+        }
+    }
+    func testOldArchiveKeepsActualFinalModel() throws {
+        var record = MeetingRecord(sourceName: "System")
+        record.engine = .legacyCohere
+        let original = try JSONEncoder().encode(record)
+        XCTAssertTrue(String(decoding: original, as: UTF8.self).contains(#""engine":"cohere""#))
+        let restored = try JSONDecoder().decode(MeetingRecord.self, from: original)
+        XCTAssertEqual(restored.engine, .legacyCohere)
+        XCTAssertTrue(restored.markdown.contains("Nano 预览、完整版定稿"))
+    }
+    func testNanoArchiveRestoresModeWithUnambiguousFinalModel() throws {
+        var record=MeetingRecord(sourceName:"System")
+        record.engine = .cohereNano
+        let restored=try JSONDecoder().decode(MeetingRecord.self,from:JSONEncoder().encode(record))
+        XCTAssertEqual(restored.engine,.cohereNano)
+        XCTAssertTrue(restored.markdown.contains("Cohere Transcribe 2 Nano"))
+        XCTAssertFalse(restored.markdown.contains("完整版定稿"))
+    }
     func testAppleFinalTrimmingReusesDraftIdentity(){
         var ids=LocalSpeechIdentity()
         let first=ids.identify(start:0,end:4880,final:false)

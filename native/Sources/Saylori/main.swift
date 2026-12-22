@@ -14,6 +14,16 @@ import AppKit
             DesignReview.render(to:URL(fileURLWithPath:CommandLine.arguments[index+1]))
             return
         }
+        if CommandLine.arguments.contains("--check-meeting-experience") {
+            let app = NSApplication.shared
+            app.setActivationPolicy(.prohibited)
+            Task { @MainActor in
+                do { try await MeetingSmokeCheck.run(); exit(0) }
+                catch { fputs("Meeting check failed: \(error)\n", stderr); exit(1) }
+            }
+            app.run()
+            return
+        }
         // A second launch must not create another menu item or Keychain request.
         if let id=Bundle.main.bundleIdentifier,
            let running=NSRunningApplication.runningApplications(withBundleIdentifier:id)

@@ -17,7 +17,13 @@ public struct LocalSpeechIdentity:Sendable {
         if final {
             if let match{drafts.remove(at:match)}
             finals.append(range);if finals.count>64{finals.removeFirst()}
-        }else if let match{drafts[match]=range}else{drafts.append(range)}
+        } else {
+            // Keep the most recently revised hypotheses, even when the
+            // transcriber never issues finals for some older speech ranges.
+            if let match { drafts.remove(at: match) }
+            drafts.append(range)
+            if drafts.count > 64 { drafts.removeFirst() }
+        }
         return id
     }
     private func overlap(_ range:Range,_ start:Int,_ end:Int)->Int {max(0,min(range.end,end)-max(range.start,start))}

@@ -21,12 +21,14 @@
 </p>
 <p align="center"><sub>Native caption window · Sample dialogue · Adapts to GitHub's light and dark themes</sub></p>
 
-## Alongside your meetings, videos and classes
+## Follow an English meeting
 
-- **Follow the conversation** — The current sentence stays at the top, with recent context below. Drag text or empty space to move the window; resize from any edge.
-- **Two audio sources, clearly labeled** — Listen to all system audio or Chrome only, with an optional microphone channel.
-- **Local or cloud** — Use Apple's local models without API charges, or connect your own Doubao account.
-- **Keep a bilingual record** — Automatically save English–Chinese Markdown to a folder you choose. No audio recordings are saved.
+The features below describe the local 1.0.3 build. The public download above still points to the 0.9.2 preview.
+
+- **Pick a meeting app** or all system audio. Select “选择应用…” to search running apps. Toggle your microphone separately.
+- **Follow live captions** in a compact strip or expand to scroll through earlier turns. Return to live captions with one click.
+- **Translate on this Mac** by default. Automatic mode uses the installed mixed-language resources when available and English recognition otherwise. Cloud translation requires explicit confirmation in Advanced Settings.
+- **Review completed meetings** with search, copy, export and Move to Trash. Privacy mode disables text storage and runs locally. TalkFloat does not save audio.
 
 <a href="https://github.com/jinhan261/talkfloat/releases/download/v0.8.7/talkfloat-demo.mp4"><img src="docs/assets/live-demo.gif" width="100%" alt="Actual screen recording: TalkFloat produces bilingual captions alongside an English video"></a>
 
@@ -36,17 +38,25 @@
 
 **Apple Silicon Mac; macOS 26.4 or later recommended.** Local models require 26.4+. The Doubao build declares a minimum of 14.2; older systems still need full hardware validation. An Intel build is not available.
 
-1. **Install** — Download the DMG from [Releases](https://github.com/jinhan261/talkfloat/releases/tag/v0.9.2), drag TalkFloat into Applications, then open it there. Look for its menu bar icon.
-2. **Complete setup** — Choose a model, check system audio, then play the built-in English sample to verify captions and the saved record. Local mode prepares Apple's language resources; Doubao uses your own API Key or App ID / Access Token.
-3. **Start translating** — Choose the system audio source, enable the microphone if needed, and click “开始翻译” (Start). Grant the corresponding audio permissions. **Screen recording permission is not required.**
-4. **Finish and review** — Click “结束并存档” (Finish and save), then “会议记录” (Meeting records) to open the Markdown files. Change their folder in settings.
+1. **Install.** For the meeting controls below, [build version 1.0.3 from source](docs/development.md#从源码安装). Open TalkFloat from Applications and look for the airship in the menu bar.
+2. **Try the sample.** TalkFloat checks local language resources. Follow the prompts to prepare any missing packages. Sample captions are discarded. Only system audio permission is needed for the sample.
+3. **Start a meeting.** Choose a meeting app or all system audio and click “开始会议翻译”. Selecting a browser includes its other tabs. Turn on the microphone only if needed.
+4. **Manage captions.** Hiding captions keeps translation running. Pausing stops capture. Visible captions can appear in screenshots. Enable sharing protection manually before sharing the entire desktop to hide captions and the built-in records window. Turn it off and show captions to resume reading.
+5. **End and review.** Click “结束翻译” and open “会议记录”. Change the archive folder or enable persistent privacy mode before the meeting.
+
+If the original folder is unavailable after a restart, reconnect the disk, reselect the original folder and choose “重试原位置”. To use a new location, select a writable folder in “设置 → 会议记录”, then choose “恢复到当前文件夹…” and confirm. TalkFloat keeps the recovery copy if a file with the same name already exists in the new folder.
+
+Customize the global shortcuts under “快捷键”. Defaults are ⌃⌥⌘T to start or end, ⌃⌥⌘P to pause or resume, and ⌃⌥⌘H to hide or show captions.
+
+[Meeting controls](docs/assets/meeting-live.png) · [Compact captions](docs/assets/caption-compact.png) · [Sample records](docs/assets/meeting-library.png)
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/menu-dark.png">
-    <img src="docs/assets/menu-light.png" width="330" alt="Menu bar controls for model choice, system audio, microphone and translation">
+    <img src="docs/assets/menu-light.png" width="330" alt="TalkFloat menu with the caption airship icon and controls for meeting audio, microphone and privacy">
   </picture>
 </p>
+<p align="center"><sub>Menu bar panel from the local 1.0.3 build</sub></p>
 
 The DMG is Developer ID signed and Apple notarized, with a SHA256 checksum. TalkFloat is open source under the MIT license. Source code and installers are publicly available; no GitHub sign-in is required. Starting with 0.9.0, use More → Check for Updates. Optional automatic checks are off by default; installation requires confirmation and is blocked during active or paused meetings. Upgrading from 0.8.x still requires finishing the session, quitting the app and replacing it manually.
 
@@ -54,15 +64,15 @@ The DMG is Developer ID signed and Apple notarized, with a SHA256 checksum. Talk
 
 Built with **Swift, SwiftUI and AppKit**. Core Audio Process Tap captures system audio; AVAudioEngine captures the microphone. Each channel is processed independently, with results combined in the caption window and meeting record.
 
-| | Apple local models | Doubao cloud |
+| Mode | Recognition and translation | Processing |
 | --- | --- | --- |
-| Recognition and translation | SpeechAnalyzer / SpeechTranscriber, followed by low-latency TranslationSession | WebSocket connection to Volcengine's simultaneous translation service |
-| Cost | No API charges | Your credentials; usage-based provider billing |
-| Audio and text | Processed on-device after language resources are downloaded | Selected audio is sent to Volcengine |
+| Apple | English SpeechTranscriber and Apple Translation | On this Mac |
+| Cohere Nano | One Nano instance handles previews and final recognition, with Apple Translation for English | On this Mac with the MLX runtime and Nano checkpoint |
+| Doubao | Volcengine simultaneous interpretation | Audio sent to the provider and billed to your account |
 
-Local mode uses Apple's dedicated speech recognition and translation models, **not a general-purpose chat model**. It never automatically falls back to a paid provider. Records default to `~/Library/Application Support/TalkFloat/Recordings`. Version 0.8.7 does not automatically import earlier Saylori records; custom folders remain unchanged.
+Version 1.0.0 defaults to automatic on-device selection on upgrade. Existing records retain their original engine. See [Cohere setup](docs/architecture.md#cohere-本地识别). End and save the meeting before switching engines. Records default to `~/Library/Application Support/TalkFloat/Recordings`. Version 0.8.7 does not automatically import earlier Saylori records; custom folders remain unchanged.
 
-Translation currently supports **English → Simplified Chinese only**; the app interface is in Simplified Chinese. The microphone gate and Voice Isolation can reduce background noise, but cannot guarantee speaker identity. Check names, numbers and technical terms, and inform meeting participants before use.
+TalkFloat uses only English and Mandarin language hints with Cohere Nano. When speakers mix both languages, it keeps the Chinese text and translates the English parts locally. Each audio channel filters likely third-language captions. Short phrases and names can still be misclassified. The app displays Simplified Chinese. The microphone gate and Voice Isolation can reduce background noise, but cannot guarantee speaker identity. Check names, numbers and technical terms, and inform meeting participants before use.
 
 [Privacy](PRIVACY.md) · [Build from source](docs/development.md) · [Architecture](docs/architecture.md) · [Contributing](CONTRIBUTING.md) — these detailed guides are currently in Chinese.
 

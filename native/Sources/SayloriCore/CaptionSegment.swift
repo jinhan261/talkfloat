@@ -3,6 +3,7 @@ import Foundation
 public enum AudioOrigin: String, Codable, Sendable {
     case system, microphone
     public var label:String { self == .microphone ? "麦克风声音":"系统声音" }
+    public var meetingLabel:String { self == .microphone ? "我的麦克风" : "会议声音" }
     public var icon:String { self == .microphone ? "mic.fill":"speaker.wave.2" }
 }
 

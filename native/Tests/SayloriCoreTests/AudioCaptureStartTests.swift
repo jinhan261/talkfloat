@@ -1,4 +1,6 @@
 import XCTest
+import AVFoundation
+import AudioRing
 @testable import SayloriCore
 
 final class AudioCaptureStartTests: XCTestCase {
@@ -34,5 +36,81 @@ final class AudioCaptureStartTests: XCTestCase {
         capture.stop()
         do { try await capture.start(source: .system); XCTFail("Stopped capture must not open HAL") }
         catch { XCTAssertTrue(error is CancellationError) }
+    }
+}
+
+/// Inject directly into the same C ring used by the IOProc, without opening a
+/// tap, changing the Mac's output route or requesting recording permission.
+final class TapResamplerTests: XCTestCase {
+    private func format(_ rate: Double) -> AudioStreamBasicDescription {
+        let source = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!
+        return withExtendedLifetime(source) { source.streamDescription.pointee }
+    }
+
+    private func write(_ ring: OpaquePointer, frames: Int, value: Float) {
+        var samples = [Float](repeating: value, count: frames)
+        samples.withUnsafeMutableBytes { bytes in
+            var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+                mNumberChannels: 1, mDataByteSize: UInt32(bytes.count), mData: bytes.baseAddress))
+            say_ring_write_frames(ring, &list, frames)
+        }
+    }
+
+    func testCompatibleChangesKeepOldTailAndNewAudioInOrder() throws {
+        let ring = try XCTUnwrap(say_ring_create(TapResampler.ringCapacity, 1, 0))
+        defer { say_ring_destroy(ring) }
+        let original = try TapResampler(format: format(48_000))
+        var pending = Data()
+        write(ring, frames: 960, value: 0.25)
+        try original.drain(ring, into: &pending)
+        XCTAssertFalse(pending.isEmpty)
+        let prefix = pending
+        write(ring, frames: 960, value: 0.25)
+        let second = try original.follow(format(24_000), ring: ring, into: &pending)
+        XCTAssertTrue(pending.starts(with: prefix))
+        XCTAssertEqual(pending.count / 2, 640, accuracy: 8)
+        write(ring, frames: 960, value: -0.25)
+        let third = try second.follow(format(16_000), ring: ring, into: &pending)
+        write(ring, frames: 640, value: 0.5)
+        try third.drain(ring, into: &pending, finishing: true)
+        // Three 40 ms segments at 16 kHz. Check the middle of each segment,
+        // far enough from the converter's interpolation boundary.
+        XCTAssertEqual(pending.count / 2, 1920, accuracy: 16)
+        guard pending.count > 3202 else { return XCTFail("Missing audio after rate change") }
+        pending.withUnsafeBytes { bytes in
+            XCTAssertGreaterThan(bytes.loadUnaligned(fromByteOffset: 640, as: Int16.self), 7000)
+            XCTAssertLessThan(bytes.loadUnaligned(fromByteOffset: 1920, as: Int16.self), -7000)
+            XCTAssertGreaterThan(bytes.loadUnaligned(fromByteOffset: 3200, as: Int16.self), 14000)
+        }
+    }
+
+    func testUnchangedAndUnsupportedFormatsLeaveQueuedFramesUntouched() throws {
+        let ring = try XCTUnwrap(say_ring_create(TapResampler.ringCapacity, 1, 0))
+        defer { say_ring_destroy(ring) }
+        let original = try TapResampler(format: format(16_000))
+        var pending = Data()
+        write(ring, frames: 1280, value: 0.25)
+        let same = try original.follow(format(16_000), ring: ring, into: &pending)
+        XCTAssertTrue(same === original)
+        var invalid = format(16_000)
+        invalid.mChannelsPerFrame = 2
+        XCTAssertThrowsError(try original.follow(invalid, ring: ring, into: &pending))
+        invalid = format(16_000)
+        invalid.mSampleRate = .nan
+        XCTAssertThrowsError(try original.follow(invalid, ring: ring, into: &pending))
+        XCTAssertTrue(pending.isEmpty)
+        try original.drain(ring, into: &pending, finishing: true)
+        XCTAssertEqual(pending.count, 2560)
+    }
+
+    func testBacklogLimitFollowsNewDeviceRate() throws {
+        let ring = try XCTUnwrap(say_ring_create(TapResampler.ringCapacity, 1, 0))
+        defer { say_ring_destroy(ring) }
+        var pending = Data()
+        let original = try TapResampler(format: format(48_000))
+        let updated = try original.follow(format(16_000), ring: ring, into: &pending)
+        write(ring, frames: 5121, value: 0.25)
+        XCTAssertThrowsError(try updated.drain(ring, into: &pending))
+        XCTAssertTrue(pending.isEmpty)
     }
 }

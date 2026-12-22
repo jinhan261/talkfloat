@@ -1,12 +1,40 @@
 import SwiftUI
 import AppKit
+import SayloriCore
 
 enum SettingsSection:String,CaseIterable,Identifiable {
-    case general,appearance,connection,archive,about
-    var id:String{rawValue}
-    var title:String{switch self{case .general:return "声音与模型";case .appearance:return "字幕外观";case .connection:return "豆包连接";case .archive:return "会议记录";case .about:return "关于与更新"}}
-    var icon:String{switch self{case .general:return "waveform";case .appearance:return "captions.bubble";case .connection:return "cloud";case .archive:return "folder";case .about:return "info.circle"}}
-    var detail:String{switch self{case .general:return "检查声音、权限与本机语言资源。";case .appearance:return "让字幕适合你的阅读习惯。";case .connection:return "使用自己的豆包同声传译服务。";case .archive:return "中英文字自动保存为 Markdown。";case .about:return "版本、更新与问题反馈。"}}
+    case general, appearance, shortcuts, archive, connection, about
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .general: return "会议与声音"
+        case .appearance: return "字幕外观"
+        case .shortcuts: return "快捷键"
+        case .archive: return "会议记录"
+        case .connection: return "高级设置"
+        case .about: return "关于与更新"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .general: return "waveform"
+        case .appearance: return "captions.bubble"
+        case .shortcuts: return "keyboard"
+        case .archive: return "folder"
+        case .connection: return "slider.horizontal.3"
+        case .about: return "info.circle"
+        }
+    }
+    var detail: String {
+        switch self {
+        case .general: return "检查声音来源，管理共享屏幕时的显示。"
+        case .appearance: return "调整字幕的布局、大小和背景。"
+        case .shortcuts: return "切换到会议软件后仍可以使用。"
+        case .archive: return "选择是否保留会议文字和保存位置。"
+        case .connection: return "指定翻译引擎、配置云端服务和麦克风过滤。"
+        case .about: return "版本、更新与问题反馈。"
+        }
+    }
 }
 
 struct SettingsView:View {
@@ -40,29 +68,81 @@ struct SettingsView:View {
                         switch model.settingsSection{
                         case .general:general
                         case .appearance:AppearanceSettings(model:model)
-                        case .connection:ConnectionSettings(model:model,access:model.access)
+                        case .connection:advanced
+                        case .shortcuts:ShortcutSettings(shortcuts:model.shortcuts)
                         case .archive:ArchiveSettings(model:model)
                         case .about:about
                         }
                     }.frame(maxWidth:.infinity,alignment:.leading).padding(2)
-                }.scrollIndicators(.automatic)
+                }.scrollIndicators(.automatic).id(model.settingsSection)
             }.padding(26).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading).background(Brand.surface)
         }.frame(minWidth:620,minHeight:520).tint(Brand.accent)
     }
-    private var general:some View{
-        VStack(alignment:.leading,spacing:20){
-            ReadinessRow(icon:"waveform",title:"系统声音",detail:model.systemAudioSummary,ready:model.systemSignalObserved)
-            ReadinessRow(icon:"mic",title:"麦克风声音",detail:setup.microphoneAuthorized ? "已授权，可在菜单栏开启或关闭":"可选；仅在需要翻译麦克风发言时开启",ready:setup.microphoneAuthorized)
-            ReadinessRow(icon:"desktopcomputer",title:"Apple 本地模型",detail:model.localModelsReady ? "英语与中文资源已就绪":"在首次设置中检查系统要求并准备语言资源",ready:model.localModelsReady)
-            Button("打开首次设置与声音测试…"){model.onSetup?()}.disabled(model.active || model.hasMeeting || updates.installing)
+    private var general: some View {
+        VStack(alignment: .leading, spacing: 17) {
+            ReadinessRow(icon: "speaker.wave.2", title: model.source.name,
+                         detail: model.phase == .live ? model.inputMessage : "从菜单栏选择会议应用或所有系统声音。", ready: model.systemSignalObserved)
+            ReadinessRow(icon: "mic", title: "我的麦克风", detail: setup.microphoneAuthorized ? model.microphoneDevice : "首次打开麦克风时会请求权限。", ready: setup.microphoneAuthorized)
+            ReadinessRow(icon: model.mode.isLocal ? "desktopcomputer" : "cloud",
+                         title: model.mode.isLocal ? "本机翻译" : "云端翻译",
+                         detail: model.mode.isLocal ? (model.localModelsReady ? "已就绪，声音留在这台 Mac 上。" : "在声音测试中准备语言资源。") : "所选声音会上传并按用量计费。",
+                         ready: model.mode.isLocal ? model.localModelsReady : model.configured)
+            HStack {
+                Button("声音测试…") { model.onSetup?() }.disabled(model.active || model.hasMeeting || model.shield || updates.installing)
+                Spacer()
+                Button("系统录音权限") { PermissionLinks.systemAudio() }.buttonStyle(.link)
+                Button("麦克风权限") { PermissionLinks.microphone() }.buttonStyle(.link)
+            }.font(.system(size: 12))
             Divider()
-            Text("声音从哪里来").font(.system(size:13,weight:.medium))
-            Text("系统声音可选择所有应用或仅 Chrome。麦克风跟随 macOS 当前输入设备，包括笔记本麦克风和耳机。")
-                .font(.system(size:12)).foregroundStyle(.secondary).lineSpacing(4)
-            Text("背景声过滤根据音量和语音处理减少杂音，不代表识别出了某个人。建议开会时使用耳机。")
-                .font(.system(size:12)).foregroundStyle(.secondary).lineSpacing(4)
-            HStack{Button("系统录音权限…"){PermissionLinks.systemAudio()};Button("麦克风权限…"){PermissionLinks.microphone()}}.buttonStyle(.link).font(.system(size:12))
-        }.onAppear{setup.refreshMicrophone()}
+            Toggle("共享屏幕保护", isOn: Binding(get: { model.shield }, set: model.setShield))
+                .toggleStyle(.switch).controlSize(.small).disabled(model.setupInProgress)
+            Text("平时可以正常截图。共享整个屏幕前开启保护，字幕和会议记录窗口会在本机隐藏，翻译继续。关闭保护后点「显示字幕」恢复。")
+                .font(.system(size: 12)).foregroundStyle(.secondary).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
+        }.onAppear { setup.refreshMicrophone() }
+    }
+
+    @State private var confirmCloud = false
+    private var advanced: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("翻译引擎").font(.system(size: 13, weight: .medium))
+            ChoiceStrip(title: "翻译引擎", options: [(MeetingEngine.automatic, "自动"), (.apple, "Apple"), (.nano, "Cohere Nano"), (.cloud, "豆包云端")],
+                        selection: Binding(get: { model.engineChoice }, set: { choice in
+                if choice == .cloud && model.engineChoice != .cloud { confirmCloud = true }
+                else { model.selectEngine(choice) }
+            })).disabled(!model.canChangeMode)
+                .alert(model.privacy ? "隐私模式仅支持本机翻译" : "开启云端翻译？", isPresented: $confirmCloud) {
+                    if !model.privacy { Button("开启云端翻译") { model.selectEngine(.cloud) } }
+                    Button("取消", role: .cancel) {}
+                } message: {
+                    Text(model.privacy ? "如需使用云端，请先在会议记录中关闭隐私模式。" : "开始后，所选声音会发送至火山引擎并按用量计费。此选择会保留到下次更改。")
+                }
+            Text(model.hasMeeting ? "会议结束后可更改引擎。" : model.engineChoice == .automatic ? "根据这台 Mac 上的语言资源自动选择，全程在本机翻译。" : model.mode.detail)
+                .font(.system(size: 12)).foregroundStyle(.secondary).lineSpacing(3)
+            if model.mode.isLocal {
+                ReadinessRow(icon: "desktopcomputer", title: model.mode.label,
+                             detail: model.localModelsReady ? "已就绪" : "请先准备语言资源。", ready: model.localModelsReady)
+                if !model.cohereInstalled && model.engineChoice != .apple {
+                    Text("缺少" + model.missingNanoResources.joined(separator: "、") + "。请检查 Nano 资源目录和 MLX 环境。")
+                        .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button("打开资源目录") {
+                            try? FileManager.default.createDirectory(at: CohereWorker.root, withIntermediateDirectories: true)
+                            NSWorkspace.shared.open(CohereWorker.root)
+                        }
+                        Button("重新检查") {
+                            if #available(macOS 26.4, *) { Task { await model.refreshLocalModels() } }
+                        }
+                    }.disabled(!model.canChangeMode)
+                }
+                if !model.localModelsReady {
+                    Button("准备语言资源…") { model.onSetup?() }.disabled(!model.canChangeMode || model.shield)
+                }
+            } else { ConnectionSettings(model: model, access: model.access) }
+            Divider()
+            MicrophoneSection(model: model, expanded: true, showFilter: true).modifier(CardSurface())
+            Text("麦克风跟随系统输入设备。背景声过滤可减少杂音，无法分辨说话人的身份。")
+                .font(.system(size: 12)).foregroundStyle(.secondary).lineSpacing(3)
+        }
     }
     private var about:some View {
         VStack(alignment:.leading,spacing:18){

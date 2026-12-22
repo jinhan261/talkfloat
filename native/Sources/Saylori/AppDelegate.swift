@@ -16,19 +16,22 @@ import SayloriCore
     private lazy var updates=AppUpdater(model:model,enabled:TestDiagnostics.directory == nil && !CommandLine.arguments.contains("--ui-review"))
     private var settingsWindow:NSWindow?
     private var setupWindow:NSWindow?
+    private var libraryWindow: NSWindow?
+    private var changingLayout = false
     func applicationDidFinishLaunching(_ notification:Notification){
         NSApp.setActivationPolicy(.accessory)
         if CommandLine.arguments.contains("--dark-appearance"){NSApp.appearance=NSAppearance(named:.darkAqua)}
         installMainMenu()
         status=NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
         status.button?.image=TalkFloatArtwork.menuImage()
+        status.button?.imagePosition = .imageLeading
         if let button=status.button {
             activityBadge.frame=button.bounds;activityBadge.autoresizingMask=[.width,.height]
             activityBadge.isHidden=true;activityBadge.setAccessibilityElement(false)
             button.addSubview(activityBadge)
         }
         status.button?.target=self;status.button?.action=#selector(togglePopover)
-        status.button?.toolTip="TalkFloat · 英语实时翻译"
+        status.button?.toolTip="TalkFloat · 实时字幕"
         // UI inspection can pin this transient surface without changing ordinary launches.
         popover.behavior = CommandLine.arguments.contains("--pin-test-popover") ? .applicationDefined:.transient
         let appearanceOverride:ColorScheme?=CommandLine.arguments.contains("--dark-appearance") ? .dark:nil
@@ -39,10 +42,28 @@ import SayloriCore
         panel.title="TalkFloat 字幕";panel.level = .floating;panel.isFloatingPanel=true
         panel.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary]
         panel.isMovableByWindowBackground=true;panel.backgroundColor = .clear;panel.isOpaque=false;panel.hasShadow=true
-        panel.minSize=NSSize(width:400,height:300);panel.maxSize=NSSize(width:1600,height:1100)
+        panel.minSize = minimumSize(compact: model.compact)
+        panel.maxSize = NSSize(width: 1600, height: 1100)
+        panel.isRestorable = false
+        if let subtitles = panel as? SubtitlePanel {
+            subtitles.compact = model.compact
+            subtitles.onBrowse = { [weak self] in self?.model.reviewHistory() }
+        }
         panel.hidesOnDeactivate=false;panel.delegate=self
-        panel.contentView=NSHostingView(rootView:CaptionView(model:model).preferredColorScheme(appearanceOverride))
+        let captions = NSHostingView(rootView: CaptionView(model: model).preferredColorScheme(appearanceOverride))
+        captions.sizingOptions = []
+        panel.contentView = captions
         placePanel()
+        // Leave window capture at the system default. Sharing protection hides
+        // the actual transcript windows, including when a shortcut is used.
+        model.onShield = { [weak self] enabled in
+            if enabled { self?.libraryWindow?.close() }
+        }
+        model.onLibrary = { [weak self] in self?.showLibrary() }
+        model.onShowMenu = { [weak self] in self?.showPopover() }
+        if TestDiagnostics.directory == nil {
+            model.shortcuts.install { [weak self] cmd in self?.model.command(cmd) }
+        }
         model.onSettings={[weak self] in self?.showSettings()}
         model.onSetup={[weak self] in self?.showSetup()}
         model.onCheckUpdates={[weak self] in self?.model.settingsSection = .about;self?.showSettings();self?.updates.check()}
@@ -56,8 +77,18 @@ import SayloriCore
         }
         model.onFailure={[weak self] in self?.showPopover()}
         model.onResetCaption={[weak self] in self?.resetPanel();self?.panel.orderFrontRegardless()}
-        model.onLive={[weak self] in self?.popover.performClose(nil)}
-        model.onVisibility={[weak self] show in if show{self?.clampPanel();self?.panel.orderFrontRegardless()}else{self?.panel.orderOut(nil)}}
+        model.onLive = { [weak self] in
+            guard let self else { return }
+            if self.model.visible { self.popover.performClose(nil) }
+            else { self.showPopover() }
+        }
+        model.onVisibility = { [weak self] show in
+            guard let self else { return }
+            if show && !self.model.shield {
+                self.clampPanel()
+                self.panel.orderFrontRegardless()
+            } else { self.panel.orderOut(nil) }
+        }
         model.onLock={[weak self] locked in
             (self?.panel as? SubtitlePanel)?.dragLocked=locked
             self?.panel.isMovableByWindowBackground = !locked
@@ -71,11 +102,20 @@ import SayloriCore
             TestDiagnostics.update(["statusIconUsesSystemTint":self?.status.button?.contentTintColor == nil,"statusIconIsTemplate":self?.status.button?.image?.isTemplate == true,"statusActivityVisible":self?.activityBadge.isHidden == false])
             TestDiagnostics.record("menu-status",["phase":phase.rawValue,"badgeVisible":self?.activityBadge.isHidden == false])
         }.store(in:&subscriptions)
-        model.$showSource.dropFirst().sink{[weak self]show in
-            guard let self,show,self.panel.frame.height<168 else{return}
-            var frame=self.panel.frame;frame.origin.y-=168-frame.height;frame.size.height=168
-            self.panel.setFrame(frame,display:true);self.clampPanel()
-        }.store(in:&subscriptions)
+        // @Published delivers in willSet. A synchronous AppKit resize forces a
+        // layout pass with the old SwiftUI value and leaves the two out of sync.
+        model.$compact.dropFirst().removeDuplicates().receive(on: DispatchQueue.main)
+            .sink { [weak self] compact in
+                guard self?.model.compact == compact else { return }
+                self?.changeLayout(compact)
+            }.store(in: &subscriptions)
+        Publishers.CombineLatest3(model.$phase, model.$visible, model.$microphoneReady)
+            .sink { [weak self] phase, visible, mic in
+                let listening = mic ? "翻译中 · 麦克风" : "翻译中"
+                self?.status.button?.title = phase == .live && !visible ? " " + listening : (phase == .paused ? " 已暂停" : "")
+                self?.status.button?.toolTip = phase == .live ? (visible ? listening : "字幕已收起 · " + listening) : phase.rawValue
+                self?.status.button?.setAccessibilityValue(phase == .live ? listening : phase.rawValue)
+            }.store(in: &subscriptions)
         NotificationCenter.default.addObserver(self,selector:#selector(screenChanged),name:NSApplication.didChangeScreenParametersNotification,object:nil)
         DistributedNotificationCenter.default().addObserver(self,selector:#selector(showExistingInstance),name:Notification.Name("app.saylori.show"),object:nil)
         DispatchQueue.main.asyncAfter(deadline:.now()+0.5){[self] in
@@ -126,11 +166,32 @@ import SayloriCore
         }
         settingsWindow?.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)
     }
+    private func showLibrary() {
+        guard !model.shield else { return }
+        popover.performClose(nil)
+        if libraryWindow == nil {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 830, height: 550),
+                                  styleMask: [.titled, .closable, .resizable, .miniaturizable],
+                                  backing: .buffered, defer: false)
+            window.title = "会议记录"
+            window.isRestorable = false
+            window.isReleasedWhenClosed = false
+            window.delegate = self
+            window.minSize = NSSize(width: 700, height: 450)
+            window.contentView = NSHostingView(rootView: LibraryView(model: model))
+            window.center()
+            libraryWindow = window
+        }
+        libraryWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
     private func showSetup(){
+        guard !model.shield else { showPopover(); return }
+        if setupWindow?.isVisible != true { setup.reset() }
         guard !model.active,!model.hasMeeting,!updates.installing else{showPopover();return}
         popover.performClose(nil)
         if setupWindow==nil{
-            let window=NSWindow(contentRect:NSRect(x:0,y:0,width:500,height:552),styleMask:[.titled,.closable],backing:.buffered,defer:false)
+            let window=NSWindow(contentRect:NSRect(x:0,y:0,width:500,height:510),styleMask:[.titled,.closable],backing:.buffered,defer:false)
             window.title="开始使用 TalkFloat";window.isReleasedWhenClosed=false;window.delegate=self
             window.contentView=NSHostingView(rootView:SetupView(setup:setup,model:model));window.center();setupWindow=window
         }
@@ -141,43 +202,71 @@ import SayloriCore
         return true
     }
     func windowWillClose(_ notification:Notification){
+        if notification.object as? NSWindow === libraryWindow { libraryWindow = nil }
         if notification.object as? NSWindow === setupWindow{setup.cancel();UserDefaults.standard.set(true,forKey:"setupSeenV1")}
     }
     private func showPopover(){
         guard !popover.isShown,let button=status.button else{return}
-        model.refreshSources();NSApp.activate(ignoringOtherApps:true)
+        model.refreshMicrophoneDevice();NSApp.activate(ignoringOtherApps:true)
         popover.show(relativeTo:button.bounds,of:button,preferredEdge:.minY)
         popover.contentViewController?.view.window?.makeKey()
     }
     @objc func togglePopover(){if popover.isShown{popover.performClose(nil)}else{showPopover()}}
     @objc private func showExistingInstance(){showPopover()}
     private func resetPanel(){
-        let screen=status.button?.window?.screen?.visibleFrame ?? NSScreen.main!.visibleFrame
+        guard let screen = (status.button?.window?.screen ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame else { return }
         panel.setFrameOrigin(NSPoint(x:screen.midX-panel.frame.width/2,y:screen.minY+72))
     }
-    private func placePanel(){
-        let screen=NSScreen.main?.visibleFrame ?? NSRect(x:0,y:0,width:1440,height:900)
-        if let size=UserDefaults.standard.string(forKey:"captionSize"){
-            let saved=NSSizeFromString(size)
-            if saved.width>=380 && saved.height>=112{panel.setContentSize(NSSize(width:max(400,min(1600,saved.width)),height:max(300,min(1100,saved.height))))}
-        }
-        if let point=UserDefaults.standard.string(forKey:"captionOrigin"){panel.setFrameOrigin(NSPointFromString(point))}
-        else{panel.setFrameOrigin(NSPoint(x:screen.midX-panel.frame.width/2,y:screen.minY+72))};clampPanel()
+    private func minimumSize(compact: Bool) -> NSSize {
+        NSSize(width: 400, height: compact ? 118 : 300)
+    }
+    private func layoutSize(_ compact: Bool) -> NSSize {
+        let key = compact ? "compactCaptionSize" : "captionSize"
+        let saved = UserDefaults.standard.string(forKey: key).map(NSSizeFromString) ??
+            (compact ? NSSize(width: 660, height: 126) : NSSize(width: 720, height: 340))
+        return NSSize(width: max(400, min(1600, saved.width)), height: max(minimumSize(compact: compact).height, min(1100, saved.height)))
+    }
+    private func changeLayout(_ compact: Bool) {
+        guard let subtitles = panel as? SubtitlePanel else { return }
+        changingLayout = true
+        let anchor = subtitles.frame
+        let size = layoutSize(compact)
+        subtitles.compact = compact
+        subtitles.minSize = minimumSize(compact: compact)
+        subtitles.setFrame(NSRect(x: anchor.midX - size.width / 2, y: anchor.minY, width: size.width, height: size.height), display: true)
+        clampPanel()
+        subtitles.contentView?.layoutSubtreeIfNeeded()
+        changingLayout = false
+        if subtitles.isVisible { UserDefaults.standard.set(NSStringFromPoint(subtitles.frame.origin), forKey: "captionOrigin") }
+    }
+    private func placePanel() {
+        changingLayout = true
+        let point = UserDefaults.standard.string(forKey: "captionOrigin")
+        panel.setContentSize(layoutSize(model.compact))
+        if let point { panel.setFrameOrigin(NSPointFromString(point)) }
+        else { resetPanel() }
+        clampPanel()
+        changingLayout = false
     }
     private func clampPanel(){
         let frame=panel.frame
-        let screen=NSScreen.screens.first{$0.visibleFrame.intersects(frame)}?.visibleFrame ?? NSScreen.main!.visibleFrame
+        let screens = NSScreen.screens
+        guard let screen = (screens.first { $0.visibleFrame.intersects(frame) } ?? NSScreen.main ?? screens.first)?.visibleFrame else { return }
         var adjusted=frame;adjusted.size.width=min(frame.width,screen.width);adjusted.size.height=min(frame.height,screen.height)
         adjusted.origin.x=max(screen.minX,min(frame.minX,screen.maxX-adjusted.width))
         adjusted.origin.y=max(screen.minY,min(frame.minY,screen.maxY-adjusted.height));panel.setFrame(adjusted,display:true)
     }
     @objc private func screenChanged(){clampPanel()}
     func windowDidMove(_ notification:Notification){
-        guard notification.object as? NSWindow === panel else{return}
+        guard !changingLayout, notification.object as? NSWindow === panel else{return}
         UserDefaults.standard.set(NSStringFromPoint(panel.frame.origin),forKey:"captionOrigin")
         TestDiagnostics.record("position",["frame":NSStringFromRect(panel.frame),"locked":model.locked])
     }
-    func windowDidResize(_ notification:Notification){guard notification.object as? NSWindow === panel else{return};UserDefaults.standard.set(NSStringFromSize(panel.frame.size),forKey:"captionSize")}
+    func windowDidResize(_ notification: Notification) {
+        guard !changingLayout, notification.object as? NSWindow === panel, let view = panel as? SubtitlePanel else { return }
+        UserDefaults.standard.set(NSStringFromSize(view.frame.size), forKey: view.compact ? "compactCaptionSize" : "captionSize")
+    }
+    func applicationWillTerminate(_ notification: Notification) { model.shortcuts.stop() }
     func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply {
         guard !terminating else{return .terminateNow};terminating=true
         setup.cancel();updates.shutdown()

@@ -15,7 +15,22 @@ public struct MeetingRecord: Codable, Sendable {
     public var startedAt = Date()
     public var endedAt: Date?
     public var status = "进行中"
-    public var engine:TranslationMode?
+    // Archives retain the actual recognizer, even after its mode is retired.
+    public enum Engine: String, Codable, Sendable {
+        case local, cohereNano = "cohere-nano", doubao, legacyCohere = "cohere"
+        public init(_ mode: TranslationMode) {
+            switch mode {
+            case .local: self = .local
+            case .cohereNano: self = .cohereNano
+            case .doubao: self = .doubao
+            }
+        }
+        var title: String {
+            TranslationMode(rawValue: rawValue)?.title ??
+                "本地模型（Cohere Transcribe 2，Nano 预览、完整版定稿）"
+        }
+    }
+    public var engine: Engine?
     public var sourceName: String
     public var segments: [CaptionSegment] = []
     public var pauses: [Date] = []

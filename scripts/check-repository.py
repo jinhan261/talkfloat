@@ -7,10 +7,10 @@ general secret detector. Review staged diffs too, especially unprefixed tokens.
 import re
 import subprocess
 import sys
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 ALLOWED_DOCS = {"docs/architecture.md", "docs/development.md", "docs/code-review.md", "docs/distribution.md", "docs/updates/appcast.xml"}
-REVIEWED_ASSETS = {"docs/assets/README.md", "docs/assets/caption-light.png", "docs/assets/caption-dark.png", "docs/assets/menu-light.png", "docs/assets/menu-dark.png", "docs/assets/live-demo.gif", "docs/assets/live-captions.png"}
+REVIEWED_ASSETS = {"docs/assets/README.md", "docs/assets/caption-light.png", "docs/assets/caption-dark.png", "docs/assets/caption-compact.png", "docs/assets/meeting-live.png", "docs/assets/meeting-library.png", "docs/assets/menu-light.png", "docs/assets/menu-dark.png", "docs/assets/live-demo.gif", "docs/assets/live-captions.png"}
 ALLOWED_ROOTS = {"native", "scripts", ".github"}
 ALLOWED_FILES = {"README.md", "README.en.md", ".gitignore", "LICENSE", "CONTRIBUTING.md", "PRIVACY.md", "SECURITY.md"}
 PATTERNS = {
@@ -24,6 +24,9 @@ PATTERNS = {
 
 def main():
     history = "--history" in sys.argv[1:]
+    worktree = "--worktree" in sys.argv[1:]
+    if history and worktree:
+        sys.exit("Select one of --history and --worktree")
     entries = []
     if history:
         seen = set()
@@ -37,6 +40,10 @@ def main():
                 if (oid, name) not in seen:
                     seen.add((oid, name))
                     entries.append((name, oid))
+    elif worktree:
+        paths = subprocess.check_output(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"])
+        entries = [(name, None) for name in paths.decode().split("\0") if name and
+                   (Path(name).is_symlink() or Path(name).is_file())]
     else:
         entries = [(name, ":" + name) for name in subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0") if name]
     errors = set()
@@ -49,7 +56,10 @@ def main():
             errors.add((name, "local configuration/cache"))
         if path.suffix.lower() in {".log", ".pem", ".key", ".p12", ".mobileprovision"}:
             errors.add((name, "local diagnostic/credential file"))
-        content = subprocess.check_output(["git", "show", ref])
+        if worktree and Path(name).is_symlink():
+            errors.add((name, "unexpected symbolic link"))
+            continue
+        content = Path(name).read_bytes() if worktree else subprocess.check_output(["git", "show", ref])
         if b"\0" in content:
             if name not in REVIEWED_ASSETS | {"native/Resources/AppIcon.png", "native/Tests/Fixtures/english-meeting-v2.aiff", "native/Tests/Fixtures/english-meeting-v2.wav", "native/Tests/Fixtures/raining-question.aiff", "native/Tests/Fixtures/raining-question.wav", "native/Tests/Fixtures/english-meeting.aiff"}:
                 errors.add((name, "unexpected binary; review before publication"))
@@ -60,7 +70,8 @@ def main():
                 errors.add((name, rule))
     for name, rule in sorted(errors):
         print(f"FAIL {name}: {rule}", file=sys.stderr)
-    print(f"Checked {checked} {'historical' if history else 'staged'} text versions; {len(errors)} findings.")
+    scope = "historical" if history else "working-tree" if worktree else "staged"
+    print(f"Checked {checked} {scope} text versions; {len(errors)} findings.")
     return bool(errors)
 
 

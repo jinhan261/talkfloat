@@ -12,7 +12,13 @@ import SayloriCore
         let model=SessionModel(reviewOnly:true)
         model.access.useForSession(Credentials(apiKey:"design-example-not-a-real-key"))
         model.source = .chrome;model.microphoneEnabled=true
-        model.microphoneDevice="MacBook Pro 麦克风";model.localModelsReady=true
+        let choices = MeetingSourceList(
+            apps: [.chrome, AudioSource(id: "us.zoom.xos", name: "Zoom"),
+                   AudioSource(id: "com.microsoft.teams2", name: "Microsoft Teams"),
+                   AudioSource(id: "com.example.player", name: "音乐")],
+            outputs: [AudioSource.chrome.id, "us.zoom.xos.helper"])
+        model.compact = false
+        model.microphoneDevice="MacBook Pro 麦克风";model.appleModelsReady=true;model.translationReady=true;model.cohereInstalled=true
         model.captionStyle = .dark;model.backgroundOpacity=1;model.showSource=true;model.fontSize=30
         for (name,scheme) in [("light",ColorScheme.light),("dark",ColorScheme.dark)] {
             NSApp.appearance=NSAppearance(named:scheme == .dark ? .darkAqua:.aqua)
@@ -20,19 +26,51 @@ import SayloriCore
                 VStack(spacing:6){MenuBarActivityPreview(live:false).frame(width:34,height:24);Text("未开始").font(.system(size:11)).foregroundStyle(.secondary)}
                 VStack(spacing:6){MenuBarActivityPreview(live:true).frame(width:34,height:24);Text("翻译中").font(.system(size:11)).foregroundStyle(.secondary)}
             }.padding(16).background(Brand.surface),name:"\(name)-menu-status",scheme:scheme,directory:directory)
+            let documents = ["Zoom", "Microsoft Teams", "Chrome"].enumerated().compactMap { index, label -> MeetingDocument? in
+                var record = MeetingRecord(sourceName: label)
+                record.startedAt = Date(timeIntervalSince1970: 1797300000 - Double(index) * 7200)
+                record.endedAt = record.startedAt.addingTimeInterval(1200)
+                record.status = "已结束"
+                var item = CaptionSegment(sessionID: "sample", startMS: 0)
+                item.source = "Can we move the meeting to Friday?"
+                item.translation = "我们可以把会议改到周五吗？"
+                item.receivedAt = record.startedAt
+                item.translationFinal = true
+                item.sourceFinal = true
+                record.segments.append(item)
+                item.id = UUID()
+                item.origin = .microphone
+                item.source = "Friday works for me."
+                item.translation = "我周五可以。"
+                item.receivedAt.addTimeInterval(3)
+                record.segments.append(item)
+                return MeetingDocument(url: directory.appendingPathComponent(label + ".md"), markdown: record.markdown)
+            }
+            export(LibraryView(model: model, examples: documents).frame(width: 830, height: 550), name: "\(name)-library", scheme: scheme, directory: directory)
             model.microphoneReady=false;model.microphonePassing=false
-            model.phase = .idle;model.showingSettings=false
-            model.mode = .local
+            model.phase = .idle;model.showingSettings=false;model.visible=true
+            model.selectEngine(.apple)
             export(PanelView(model:model),name:"\(name)-menu",scheme:scheme,directory:directory)
-            export(MicrophoneSection(model:model,expanded:true).modifier(CardSurface()).padding(Brand.inset).frame(width:Brand.width).background(Brand.surface),name:"\(name)-microphone-expanded",scheme:scheme,directory:directory)
+            export(MicrophoneSection(model:model,expanded:true,showFilter:true).modifier(CardSurface()).padding(Brand.inset).frame(width:Brand.width).background(Brand.surface),name:"\(name)-microphone-expanded",scheme:scheme,directory:directory)
+            model.setMode(.cohereNano)
+            model.cohereInstalled=true
+            export(PanelView(model:model),name:"\(name)-menu-nano",scheme:scheme,directory:directory)
+            export(SettingsView(model:model,setup:SetupCoordinator(model:model),updates:AppUpdater(model:model,enabled:false)).frame(width:620,height:520),name:"\(name)-settings-nano",scheme:scheme,directory:directory)
+            export(SetupView(setup:SetupCoordinator(model:model),model:model),name:"\(name)-setup-nano",scheme:scheme,directory:directory)
             model.mode = .doubao
             export(PanelView(model:model),name:"\(name)-menu-doubao",scheme:scheme,directory:directory)
-            model.mode = .local
-            export(SourcePicker(model:model).sourceList.padding(.top,8).background(Brand.card),name:"\(name)-sources",scheme:scheme,directory:directory)
+            model.selectEngine(.apple)
+            export(SourcePicker(model:model).primaryList.padding(.top,8).background(Brand.card),name:"\(name)-sources",scheme:scheme,directory:directory)
+            export(SourcePicker(model:model).applicationList(choices).padding(.top,8).background(Brand.card),name:"\(name)-other-sources",scheme:scheme,directory:directory)
             model.showingSettings=true
             export(SettingsView(model:model,setup:SetupCoordinator(model:model),updates:AppUpdater(model:model,enabled:false)).frame(width:640,height:560),name:"\(name)-settings",scheme:scheme,directory:directory)
             let setup=SetupCoordinator(model:model)
-            for step in 0..<3 { setup.step=step;export(SetupView(setup:setup,model:model),name:"\(name)-setup-\(step)",scheme:scheme,directory:directory) }
+            export(SetupView(setup:setup,model:model),name:"\(name)-setup",scheme:scheme,directory:directory)
+            for section in [SettingsSection.connection, .appearance, .shortcuts, .archive] {
+                model.settingsSection = section
+                export(SettingsView(model:model,setup:setup,updates:AppUpdater(model:model,enabled:false)).frame(width:640,height:560),name:"\(name)-settings-\(section.rawValue)",scheme:scheme,directory:directory)
+            }
+            model.settingsSection = .general
             model.access.draft.legacy=true;model.access.draft.appID="1234567890";model.access.draft.accessToken="design-example-not-a-real-token"
             export(ConnectionSettings(model:model,access:model.access).padding(Brand.inset).frame(width:Brand.width).background(Brand.surface),name:"\(name)-connection",scheme:scheme,directory:directory)
             export(ArchiveSettings(model:model).padding(Brand.inset).frame(width:Brand.width).background(Brand.surface),name:"\(name)-archive",scheme:scheme,directory:directory)
@@ -40,17 +78,26 @@ import SayloriCore
             model.showingSettings=false;model.phase = .live;model.microphoneReady=true
             model.microphoneProcessingMode=2;model.microphoneRMSDB = -42;model.microphonePassing=false
             export(PanelView(model:model),name:"\(name)-live",scheme:scheme,directory:directory)
+            model.setShield(true)
+            export(PanelView(model:model),name:"\(name)-shield",scheme:scheme,directory:directory)
+            model.setShield(false)
+            model.visible = true
             model.microphoneRMSDB = -22;model.microphonePassing=true
             export(PanelView(model:model),name:"\(name)-microphone-passing",scheme:scheme,directory:directory)
-            export(MicrophoneSection(model:model,expanded:true).modifier(CardSurface()).padding(Brand.inset).frame(width:Brand.width).background(Brand.surface),name:"\(name)-microphone-expanded-live",scheme:scheme,directory:directory)
+            export(MicrophoneSection(model:model,expanded:true,showFilter:true).modifier(CardSurface()).padding(Brand.inset).frame(width:Brand.width).background(Brand.surface),name:"\(name)-microphone-expanded-live",scheme:scheme,directory:directory)
             model.phase = .failed;model.notice="本地语音识别已停止，请重新开始。"
             export(PanelView(model:model),name:"\(name)-error",scheme:scheme,directory:directory)
+            model.notice = "Cohere 启动失败，请检查本机 MLX 环境。"
+            export(PanelView(model:model),name:"\(name)-nano-error",scheme:scheme,directory:directory)
             model.notice="";model.phase = .paused
             export(PanelView(model:model),name:"\(name)-paused",scheme:scheme,directory:directory)
         }
-        model.phase = .idle;model.previewing=true
+        model.phase = .idle;model.previewing=true;model.microphoneReady=false;model.microphoneEnabled=false
         for style in [CaptionStyle.light,.dark] {
             model.captionStyle=style
+            model.compact = true
+            export(CaptionView(model:model).frame(width:660,height:126),name:"\(style.rawValue)-compact",scheme:style == .light ? .light:.dark,directory:directory)
+            model.compact = false
             export(CaptionView(model:model).frame(width:720,height:340),name:"\(style.rawValue)-caption",scheme:style == .light ? .light:.dark,directory:directory)
             export(CaptionView(model:model).frame(width:400,height:300),name:"\(style.rawValue)-narrow",scheme:style == .light ? .light:.dark,directory:directory)
         }
@@ -61,6 +108,7 @@ import SayloriCore
         try? FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
         let model = SessionModel(reviewOnly:true)
         model.mode = .local
+        model.compact = false
         model.phase = .live
         model.showSource = true
         model.captionStyle = .dark
@@ -87,6 +135,7 @@ import SayloriCore
         // The later-arriving microphone turn lies inside the system speech.
         let model = SessionModel(reviewOnly:true)
         model.mode = .local
+        model.compact = false
         model.phase = .live
         model.captionStyle = .dark
         model.backgroundOpacity = 1

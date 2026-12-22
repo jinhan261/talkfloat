@@ -1,6 +1,8 @@
 # README assets / 展示素材
 
-- `caption-light.png`, `caption-dark.png`, `menu-light.png`, `menu-dark.png`: exported from TalkFloat 0.8.7's actual SwiftUI/AppKit views using the existing `--render-design` fixture. Sample captions, not measured translation results. No credentials or personal meeting content.
+- `caption-light.png` and `caption-dark.png` show sample dialogue rendered by TalkFloat 1.0.0 using `--render-design`. Translation measurements are documented separately.
+- `menu-light.png` and `menu-dark.png` show the menu panel and caption airship mark. The images match the 1.0.3 build 51 fixtures for both local engines, checked byte for byte on 2026-12-17.
+- `caption-compact.png`, `meeting-live.png` and `meeting-library.png` show the compact window, in-meeting controls and sample records rendered from the local 1.0.1 build. All transcript data in these images is synthetic.
 - `live-demo.gif`: 15-second excerpt of the project owner's 2026-11-05 screen recording. Normal speed, reduced frame rate and resolution; no audio track. The full 26.84-second MP4 is attached to the v0.8.7 release.
 - `live-captions.png`: the project owner's unmodified screenshot from the same demo session.
 

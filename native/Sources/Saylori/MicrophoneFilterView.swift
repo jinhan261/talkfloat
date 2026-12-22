@@ -5,20 +5,21 @@ import SayloriCore
 struct MicrophoneSection:View {
     @ObservedObject var model:SessionModel
     @State var expanded=false
+    var showFilter=false
     var body:some View {
         VStack(spacing:0){
             HStack(spacing:10){
                 InputGlyph(symbol:"mic",enabled:model.microphoneEnabled,tint:Brand.microphone)
                 VStack(alignment:.leading,spacing:4){
-                    Text("麦克风声音").font(.system(size:12,weight:.medium))
-                    Text(model.microphoneEnabled ? (model.microphoneBusy ? "正在连接…":model.microphoneDevice):"同时翻译你的英语发言")
+                    Text("同时收听麦克风").font(.system(size:12,weight:.medium))
+                    Text(model.microphoneEnabled ? (model.microphoneBusy ? "正在连接…":model.microphoneDevice):"开启后也会翻译我的发言")
                         .font(.system(size:11)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength:4)
-                Toggle("麦克风声音",isOn:Binding(get:{model.microphoneEnabled},set:{model.setMicrophone($0)})).labelsHidden()
+                Toggle("同时收听麦克风",isOn:Binding(get:{model.microphoneEnabled},set:{model.setMicrophone($0)})).labelsHidden()
                     .toggleStyle(.switch).controlSize(.mini).disabled(model.busy || model.microphoneBusy)
             }.padding(12).help("跟随 macOS 当前输入设备；语音突显可减少背景声音。")
-            if model.microphoneEnabled {
+            if showFilter && model.microphoneEnabled {
                 Button{expanded.toggle()}label:{
                     HStack(spacing:6){
                         Text("背景声过滤")

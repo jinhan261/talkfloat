@@ -1,5 +1,12 @@
 # 开发与验证
 
+## 本机回归（1.0.3）
+
+- 先运行 `python3 -B scripts/check-repository.py --worktree`，扫描当前源码和未忽略的新文件。默认命令仍检查 Git 索引。提交前分别检查并人工复核差异。
+- Swift 测试同时覆盖核心和 App 两个目标。App 测试注入模拟采音与翻译服务，覆盖主线程阻塞、失败与停止交错、麦克风拒绝后重试、暂停并结束。测试不调用真实麦克风。
+- 签名后运行 `dist/Build.noindex/TalkFloat.app/Contents/MacOS/TalkFloat --check-meeting-experience --offline-audio --dual-audio`。该参数在内置样音路径上阻塞界面线程，检查前八个包是否仍可发送。Nano 额外开启第二路再取消。检查首路三句定稿和退出状态。
+- 仓库内的 `.github/workflows/test.yml` 配置了 Git 索引检查、Python 和 Swift 测试。需要推送后才能检验远端运行。签名和本地模型回放另在 Mac 上验证。
+
 ## 环境与构建
 
 本机验证环境：Apple Silicon、macOS 27.0.1、Swift 6.4.2 / macOS 27 SDK。Swift Package 最低部署 macOS 14.2，Swift 5 language mode。本地模型模式及快速预览需 macOS 26.4+ 和已下载的系统模型；较早系统的运行路径尚需实机验证。
@@ -33,9 +40,24 @@ scripts/install-local.sh --ad-hoc
 
 可用 `TALKFLOAT_APP_PATH` 指向独立的签名 App 副本；脚本仍将 DMG 和校验文件输出到项目 `dist/`，不修改源 App。额外构建副本应放在 `.noindex` 目录内或保存为 ZIP，避免被应用搜索收录。
 
+## 会议体验回归（2026-12-15，1.0.0）
+
+以下命令针对已经构建的应用，在可用的 macOS 图形会话中运行。先退出日常实例，避免抢占快捷键。使用单独的临时目录和合成语句，不读取用户会议，不调用麦克风、系统收音或云端服务。
+
+```sh
+dist/Build.noindex/TalkFloat.app/Contents/MacOS/TalkFloat --check-meeting-experience --offline-audio
+dist/Build.noindex/TalkFloat.app/Contents/MacOS/TalkFloat --render-design "$(mktemp -d)"
+```
+
+第一条检查暂停和结束、回看、共享保护、隐私与试播不落盘、普通会议写入和搜索、快捷键冲突。检查输出的快捷键注册数量，确认各可用引擎的 `complete final pairs` 为真。缺少资源时出现的 `SKIP` 应单独记录。音频从内置样本转换为 16 kHz PCM，按 80 毫秒送入。计时从本机引擎启动完成到首次可读译文事件，单位毫秒。Nano 就绪时还要看到 `PASS bilingual previews, finals and withdrawal`，覆盖两路预览、定稿过滤、草稿撤回与恢复。另有混说文本翻译检查。真实会议仍需单独验证。
+
+第二条导出原生组件，检查深浅色、长句窄窗、选择菜单、快捷键及会议记录。安装后需用字幕预览实际切换精简和展开，核对历史区随窗口变化。跨端共享和分应用收听另做实机验收。
+
 ## 自动与实机验证
 
-单元测试覆盖协议编码、两路字幕配对、暂停后历史、存档修订、疑似回声、门限、布局与发送策略。DSP 样本是合成信号；`native/Tests/Fixtures` 中英语素材由 macOS `say` 生成，不是会议录音。
+0.9.5 的 `scripts/run-native-test.py` 支持 `--engine local`、`--engine cohere-nano` 和 `--engine doubao`。旧参数 `cohere` 兼容映射到 Nano。用 `python3 -B -m unittest discover -s scripts/tests` 验证两路音频共用一个 Nano 实例、分别使用英语或普通话提示、独立预览和定稿、缺少 Nano 时停止，以及会议评测工具。
+
+单元测试覆盖协议编码、两路字幕配对、暂停后历史、存档修订、疑似回声、门限、布局与发送策略。DSP 样本是合成信号；既有英语生命周期样音由 macOS `say` 生成。`native/Tests/Fixtures/meeting-eval-v1` 另提供固定的公开真人会议片段，供质量与延迟回归。
 
 可选实机集成检查自动识别 `/Applications/TalkFloat.app` 或 `~/Applications/TalkFloat.app` 的唯一安装，也可用 `--app PATH` 明确指定。退出当前实例，本地模式先准备语言模型；豆包模式配置自己的凭据，然后执行：
 
@@ -64,9 +86,29 @@ git diff --cached --stat
 
 ## 引擎对照
 
-`--meeting-test OUTPUT --engine local|doubao --with-microphone` 等待 OUTPUT/start，再开始真实采音；OUTPUT/finish 结束并存档。默认 Chrome，`--system-test` 改为所有系统声音。`--no-cloud-preview` 仅用于测量豆包原生返回，普通豆包模式仍保留本地快速预览。测试结束恢复原音源、模式和麦克风偏好。
+`--meeting-test OUTPUT --engine local|cohere-nano|doubao --with-microphone` 等待 OUTPUT/start，再开始真实采音；OUTPUT/finish 结束并存档。默认 Chrome，`--system-test` 改为所有系统声音。`--no-cloud-preview` 仅用于测量豆包原生返回，普通豆包模式仍保留本地快速预览。测试结束恢复原音源、模式和麦克风偏好。
 
 `analyze-engine-test.py OUTPUT` 分引擎、分音源计算模型时间轴至文字可用的耗时，不能当作人工标注声学延迟或屏幕显示延迟。两个引擎断句不同，汇总不能直接当成相同句子的速度差；应补充同文匹配样本。`check-meeting-archive.py OUTPUT [REFERENCE]` 对账定稿事件与测试目录的 `archive.plist` 快照、用户 Markdown（兼容历史 JSON 测试输出），参考文稿用于定位差异，不生成未经验证的准确率。
+
+## 固定会议评测（v1，2026-11-14）
+
+[固定素材、评分规则与复跑指南](../native/Tests/Fixtures/meeting-eval-v1/README.md)是模型／配置变更的质量对照入口。五段公开 FOMC 音频共 181.65 秒，30 个固定参考事实；覆盖数字、人名、否定／条件、漏译与统一播放时钟下的延迟。五段来自同一活动，不代表五种独立会议。
+
+```sh
+python3 -B scripts/meeting_eval.py validate
+python3 -B scripts/meeting_eval.py run docs/meeting-eval-runs/candidate-unique \
+  --app /Applications/TalkFloat.app --engine local --variant candidate-description
+# 填写自动生成的 review.json：具名审阅者、逐项结论、真实译文证据与理由。
+python3 -B scripts/meeting_eval.py score docs/meeting-eval-runs/candidate-unique
+python3 -B scripts/meeting_eval.py compare \
+  docs/meeting-eval-runs/2026-11-14-local-v1 docs/meeting-eval-runs/candidate-unique \
+  --output docs/meeting-eval-runs/comparison.json
+python3 -B -m unittest discover -s scripts/tests -p 'test_meeting_eval.py' -v
+```
+
+首次换机器先运行 `prepare` 重建并校验 PCM。音频、原始诊断和分数均只存本机，Git 只收录工具、参考口径与说明。比较保留全部事实分母，逐项列出退步／改善；未审阅或归档失败不能通过比较。延迟是播放进程启动至模型事件的代理值，不宣称声学或屏幕延迟；速度决策需同环境多轮。现有 Apple 引擎没有通用提示词入口，`--config PATH` 仅记录外置配置哈希，须先让被测 App 实际采用配置。
+
+本机首份正式基线为 `docs/meeting-eval-runs/2026-11-14-local-v1/`；此前 `2026-11-13-local-v1` 仅是音频切点校准记录，不能参与比较。更改 v1 音频或参考会被校验拒绝，新增覆盖范围另开 v2。
 
 ## TalkFloat 改名兼容
 
@@ -76,7 +118,7 @@ git diff --cached --stat
 
 ## 品牌图标
 
-`BrandArtwork.swift` 是菜单标志与 App 图标的共用轮廓。`native/Resources/AppIcon.png` 是已审阅的图标源，打包时直接生成 icns；需要修改图形时，先从组装好的 App 调用 `--render-brand-icon` 入口再审阅。不要运行尚未嵌入 Sparkle.framework 的裸 SwiftPM 可执行文件。0.8.1 使用石墨色底与浅色字幕标志，原 imagegen 选定方案作为形状来源。
+0.9.6 采用「字幕飞艇」。`native/Resources/AppIcon.png` 是选定的 1024 × 1024 彩色原稿，打包脚本从它生成各尺寸的 `AppIcon.icns`。运行组装好的 App 的 `--render-brand-icon <输出.png>`，即可导出包内最高分辨率的图标来核对打包结果。`BrandArtwork.swift` 单独绘制菜单栏、首次设置和面板标题共用的单色飞艇，眼睛和两行字幕以镂空呈现，随系统外观反色。翻译中的蓝点由独立视图绘制。`--render-design <目录>` 可查看浅色和深色下的待机、翻译中样例。
 
 0.8.2 增加 `scripts/install-local.sh [--ad-hoc]`，安装到用户 Applications 并保留旧安装备份；正在运行时拒绝替换。安装命令见本文。仓库公开前额外执行 `python3 scripts/check-repository.py --history`，检查所有可达历史中的文本与文件范围。
 
@@ -96,12 +138,12 @@ Chrome 测试先确认标签页实际有声：自动化工具可能将测试标�
 
 0.8.7 默认存储改为 `~/Library/Application Support/TalkFloat/Recordings`，Recovery 同样位于 TalkFloat 下；不自动恢复旧 Saylori 目录。用户选定的自定义目录不变。
 
-## 首次设置与更新验证（0.9.0）
+## 首次设置与更新验证（1.0.0）
 
-日常菜单与独立设置/首次设置使用同一 SessionModel。首次设置的样音会产生一份普通 Markdown；本地模式不收取 API 费用，豆包模式使用用户凭据并按用量计费。静音不是权限拒绝；先播放有声内容，再核对真实采音帧与字幕。
+日常菜单与独立设置/首次设置使用同一 SessionModel。首次试播不保存文字，不开启麦克风。本地模式不收取 API 费用，豆包模式使用用户凭据并按用量计费。静音不是权限拒绝；先播放有声内容，再核对真实采音帧与字幕。
 
 SwiftPM 固定 Sparkle 2.10.1，提交 Package.resolved。构建脚本嵌入完整 Framework，按叶子到外层签名各 helper/XPC。Developer ID 版本启用 Hardened Runtime 与时间戳；本机 ad-hoc 构建仅供开发，不作为正式发布。
 
 发布更新必须使用 App 的 SUPublicEDKey 对应私钥签名最终安装包。私钥保留钥匙串，不存仓库或日志；公证完成和票据绑定后再生成 Ed25519 签名，之后不能修改包内容。用 scripts/make-appcast.py 生成固定版本下载地址的 feed，上传 Release 附件并验证公开可下载后再提交 feed。完整步骤见 distribution.md。
 
-验收覆盖：首次设置退出/取消、权限拒绝与静音说明、模型准备取消、样音三句最终中英记录、设置键盘操作、选择菜单展开样式、字幕最小尺寸；更新需验证有效签名升级、被修改安装包拒绝、会话中/暂停/存档失败/目录面板打开时不可安装，以及升级后偏好和记录保留。干净 Mac、模型首次下载、旧系统和耳机热插拔没有实测时须如实标记。
+验收覆盖：首次设置退出/取消、权限拒绝与静音说明、模型准备取消、样音三句中英定稿且无试播存档、设置键盘操作、选择菜单展开样式、字幕最小尺寸；更新需验证有效签名升级、被修改安装包拒绝、会话中/暂停/存档失败/目录面板打开时不可安装，以及升级后偏好和记录保留。干净 Mac、模型首次下载、旧系统和耳机热插拔没有实测时须如实标记。

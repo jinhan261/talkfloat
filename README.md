@@ -1,7 +1,7 @@
 <div align="center">
   <img src="native/Resources/AppIcon.png" width="96" alt="TalkFloat 图标">
   <h1>TalkFloat</h1>
-  <p><strong>听英语，看中文。字幕浮在你正在用的 App 上。</strong></p>
+  <p><strong>开英文会议时，抬眼看一句中文，随时跟上讨论。</strong></p>
   <p>原生 macOS 菜单栏工具 · 英语 → 简体中文</p>
   <p>
     <a href="https://github.com/jinhan261/talkfloat/releases/tag/v0.9.2"><img src="https://img.shields.io/badge/preview-v0.9.2-3478F6?style=flat&amp;labelColor=333333" alt="预览版 0.9.2"></a>
@@ -21,12 +21,14 @@
 </p>
 <p align="center"><sub>原生字幕窗口 · 示例对白 · 随 GitHub 深浅色切换</sub></p>
 
-## 在会议、视频和网课旁边
+## 跟上英文会议
 
-- **边听边看** — 当前句置顶，保留最近内容；拖动任意文字或空白区域，沿窗口各边调整大小。
-- **两路声音，分别标记** — 收听全部系统声音或仅 Chrome，可同时收听麦克风。
-- **本地或云端** — Apple 本地模型无需 API 费用；也可切换自己的豆包服务。
-- **结束即存档** — 自动保存中英 Markdown，自选文件夹。不保存录音。
+以下说明对应 1.0.3 本机构建。上方下载链接仍指向已发布的 0.9.2 预览版。
+
+- **选好声音，一键开始**。可选所有系统声音或单个应用。要限制收听范围，点「选择应用…」并搜索会议软件。麦克风可单独开关。
+- **字幕随会议调整**。精简布局显示当前句，展开后可以滚动回看，点击「回到实时」跟上新发言。麦克风和会议声音分开标注。
+- **默认本机翻译**。在这台 Mac 上优先使用已就绪的中英混说资源，否则使用英语识别。只有在「高级设置」明确选择并确认后才会使用收费云端服务。
+- **按需保留会议记录**。内置搜索、阅读、复制和 Markdown 导出。隐私模式只在本机翻译，不保存本次会议文字。所有模式均不保存录音。
 
 <a href="https://github.com/jinhan261/talkfloat/releases/download/v0.8.7/talkfloat-demo.mp4"><img src="docs/assets/live-demo.gif" width="100%" alt="真实使用录屏：播放英文视频时，TalkFloat 持续显示中英字幕"></a>
 
@@ -36,33 +38,47 @@
 
 **Apple 芯片 Mac，推荐 macOS 26.4 或更新版本。** 本地模型要求 26.4+；豆包模式声明最低 14.2，较早系统尚待完整实机验证。暂不提供 Intel 版。
 
-1. **安装** — 从 [Releases](https://github.com/jinhan261/talkfloat/releases/tag/v0.9.2) 下载 DMG，将 TalkFloat 拖入 Applications，再从那里打开。App 位于右上角菜单栏。
-2. **完成首次设置** — 选择模型、检测系统声音，再播放一段内置英语验证字幕和存档。本地模式按需下载 Apple 语言资源；豆包模式填写自己的 API Key 或 App ID / Access Token。
-3. **开始翻译** — 选系统音源，需要时打开麦克风，再点击「开始翻译」。仅需相应的系统录音和麦克风权限，**不需要录屏权限**。
-4. **结束并查看记录** — 点击「结束并存档」，从「会议记录」打开 Markdown；在设置里更改存储文件夹。
+1. **安装**。体验下列会议功能请使用 [源码构建](docs/development.md#从源码安装) 的 1.0.3。如果已经安装，打开「应用程序」中的 TalkFloat，在右上角菜单栏找到飞艇图标。
+2. **试用字幕**。首次打开会自动检查本机语言资源。按提示准备语言资源，播放内置英语样本，允许「仅系统录音」。试播无需麦克风，也不保存文字。
+3. **开始会议翻译**。点「收听来源」，可直接用「所有系统声音」，或点「选择应用…」搜索已打开的会议软件。浏览器会议请选浏览器，范围会包含该浏览器的其他标签页。默认不要求录屏权限。需要翻译自己的发言时再开启麦克风。
+4. **暂停、收起和结束**。暂停停止收听，收起仍会翻译。菜单和字幕可正常截图，共享整个桌面前手动开启「共享保护」，字幕与内置记录窗口都会隐藏。结束共享后关闭保护，按「显示字幕」恢复。希望自己继续看字幕时，请只共享演示窗口并检查预览。
+5. **会后查看记录**。点击「结束翻译」，从「会议记录」查看已结束的会议。删除会将对应文件移到废纸篓。在「设置 → 会议记录」可改变存储位置或开启持续生效的隐私模式。
+
+如果重启时原记录文件夹已不可用，可重新连接原磁盘，在设置中选好原文件夹并点「重试原位置」，或在「设置 → 会议记录」指定可写的位置，再点「恢复到当前文件夹…」并确认。新位置有同名文件时会保留恢复副本，避免覆盖。
+
+| 全局快捷键 | 操作 |
+| --- | --- |
+| ⌃⌥⌘T | 开始或结束翻译 |
+| ⌃⌥⌘P | 暂停或继续 |
+| ⌃⌥⌘H | 收起或显示字幕 |
+
+在「设置 → 快捷键」可修改或清除组合键。
+
+[会中控制](docs/assets/meeting-live.png) · [精简字幕](docs/assets/caption-compact.png) · [会议记录示例](docs/assets/meeting-library.png)
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/menu-dark.png">
-    <img src="docs/assets/menu-light.png" width="330" alt="菜单栏面板：选择本地或豆包模型、系统音源与麦克风，开始翻译">
+    <img src="docs/assets/menu-light.png" width="330" alt="TalkFloat 菜单栏面板，可选择会议音源、麦克风与隐私模式">
   </picture>
 </p>
+<p align="center"><sub>1.0.3 本机构建的菜单栏面板</sub></p>
 
-DMG 已使用 Developer ID 签名并通过 Apple 公证，附 SHA256 校验文件。项目以 MIT 许可证开源，源码与安装包均可直接获取，无需登录 GitHub。0.9.0 起可从「更多 → 检查更新」安装新版本；可选自动检查默认关闭，更新需要确认，进行中或暂停的会议会阻止安装。首次从 0.8.x 升级仍需结束会话、退出旧版后手动替换 App。
+已发布的 0.9.2 DMG 使用 Developer ID 签名并通过 Apple 公证，附 SHA256 校验文件。项目以 MIT 许可证开源，源码与安装包均可直接获取，无需登录 GitHub。0.9.0 起可从「更多 → 检查更新」安装新版本；可选自动检查默认关闭，更新需要确认，进行中或暂停的会议会阻止安装。首次从 0.8.x 升级仍需结束会话、退出旧版后手动替换 App。
 
 ## 如何实现
 
 使用 **Swift + SwiftUI + AppKit**，通过 Core Audio Process Tap 采集系统声音，通过 AVAudioEngine 采集麦克风。两路音频独立处理，结果汇入同一个字幕窗口与会议记录。
 
-| | Apple 本地模型 | 豆包云端 |
+| 模式 | 识别与翻译 | 数据处理与费用 |
 | --- | --- | --- |
-| 识别与翻译 | SpeechAnalyzer / SpeechTranscriber 转写，再由 TranslationSession 低延迟翻译 | WebSocket 连接火山引擎同声传译服务 |
-| 费用 | 无 API 费用 | 使用自己的凭据，按服务用量计费 |
-| 声音与文字 | 下载语言资源后在本机处理 | 所选音频发送至火山引擎 |
+| Apple 本地 | SpeechTranscriber 识别英语，TranslationSession 翻译 | 本机处理，无 API 费用 |
+| Cohere Nano | 同一份 Nano 权重负责预览和定稿，Apple 翻译英文 | 本机处理，需 MLX 环境与 Nano 权重 |
+| 豆包云端 | 火山引擎同声传译服务 | 所选音频发送至火山引擎，使用自己的凭据按用量计费 |
 
-本地模式使用 Apple 的专用语音识别与翻译模型，**不是调用通用聊天大模型**，也不会自动切换到付费服务。默认记录目录为 `~/Library/Application Support/TalkFloat/Recordings`；0.8.7 不自动导入早期 Saylori 记录，用户选定的自定义目录保持不变。
+1.0.0 升级后首次默认按本机资源自动选择，旧会议保留原引擎标记。请参阅 [Cohere 资源配置说明](docs/architecture.md#cohere-本地识别)。每次会议使用同一引擎，结束并存档后可以切换。默认记录目录为 `~/Library/Application Support/TalkFloat/Recordings`；0.8.7 不自动导入早期 Saylori 记录，用户选定的自定义目录保持不变。
 
-目前仅支持英语 → 简体中文，App 界面为简体中文。麦克风门限与语音突显可以减少背景声，但不能保证只识别本人；数字、姓名和专业术语请核对。使用前请告知会议参与者。
+Cohere Nano 只使用英语或普通话识别提示。中英混说时保留中文，翻译英文。系统声音和麦克风各自过滤明显的其他语言，短词和人名仍可能误判。App 界面为简体中文。麦克风门限与语音突显可以减少背景声，但不能保证只识别本人；数字、姓名和专业术语请核对。使用前请告知会议参与者。
 
 [隐私说明](PRIVACY.md) · [源码构建](docs/development.md) · [架构](docs/architecture.md) · [参与贡献](CONTRIBUTING.md)
 

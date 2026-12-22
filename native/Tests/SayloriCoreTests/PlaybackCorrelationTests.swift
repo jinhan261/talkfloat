@@ -45,6 +45,44 @@ final class PlaybackCorrelationTests:XCTestCase {
         }
         XCTAssertLessThan(gate.playbackConfidence(start:2,end:4),0.72)
     }
+    func testLagSearchUsesStableSnapshotAcrossCaptureGap() {
+        let matcher = PlaybackCorrelation()
+        for i in 0..<9 {
+            let start = Double(i) * 0.08
+            let audio = pcm(start, gain: 0.4)
+            matcher.observeSystem(audio, end: start + 0.08)
+            _ = matcher.observeMicrophone(audio, end: start + 0.08)
+        }
+        let last = pcm(0.72, gain: 0.4)
+        matcher.observeSystem(last, end: 0.8)
+        let earlier = matcher.observeMicrophone(last, end: 0.8)
+        matcher.observeSystem(last, end: 3.0)
+        let afterGap = matcher.observeMicrophone(last, end: 3.0)
+        XCTAssertEqual(earlier.score(), 1.0, accuracy: 0.0001)
+        XCTAssertEqual(afterGap.score(), 0.0)
+    }
+
+    func testLagSearchUsesOnlyStrongestSixBands() {
+        typealias Bin = PlaybackCorrelation.Bin
+        var system: [Bin] = [], mic: [Bin] = []
+        for i in 0..<40 {
+            let x = Double(i), time = x * 0.02
+            system.append(Bin(time: time, bands: .init(repeating: x)))
+            mic.append(Bin(time: time, bands: .init(x, x, -x, x, x, -x, x, x)))
+        }
+        let result = PlaybackCorrelation.Comparison(system: system, microphone: mic[...])
+        XCTAssertEqual(result.score(), 1.0, accuracy: 0.0001)
+    }
+
+    func testOnlyRecentUnfinishedSpeechRangesAreMatched() {
+        var ids = LocalSpeechIdentity()
+        let original = (0..<64).map { ids.identify(start: $0 * 100, end: $0 * 100 + 90, final: false) }
+        XCTAssertEqual(ids.identify(start: 0, end: 95, final: false), original[0])
+        _ = ids.identify(start: 6400, end: 6490, final: false)
+        XCTAssertEqual(ids.identify(start: 0, end: 95, final: true), original[0])
+        XCTAssertNotEqual(ids.identify(start: 100, end: 190, final: true), original[1])
+        XCTAssertEqual(ids.identify(start: 6300, end: 6390, final: true), original[63])
+    }
     func testRecognizerNumberErrorNeedsAcousticSupport(){
         let mic="There's millions of dollars at stake."
         let system="There's billions of dollars at stake every single hour of the day."

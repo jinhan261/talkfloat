@@ -2,6 +2,20 @@ import XCTest
 @testable import SayloriCore
 
 final class ReferenceEchoCancellerTests:XCTestCase {
+    func testAlignmentProbeIsOptInAndDoesNotChangeAudio() {
+        let normal = ReferenceEchoCanceller()
+        let diagnostics = ReferenceEchoCanceller(diagnostics: true)
+        let audio = [Int16](repeating: 1200, count: 1280).withUnsafeBytes { Data($0) }
+        for i in 1...12 {
+            let end = 1 + Double(i) * 0.08
+            let packet = AudioPacket(data: audio, queuedAt: end)
+            normal.observeSystem(audio, end: end)
+            diagnostics.observeSystem(audio, end: end)
+            XCTAssertEqual(normal.process(packet).data, diagnostics.process(packet).data)
+        }
+        XCTAssertEqual(normal.alignment["waveformScore"], 0)
+        XCTAssertGreaterThan(diagnostics.alignment["waveformScore"] ?? 0, 0.99)
+    }
     func testReferenceEchoReductionAndIndependentDoubleTalk(){
         runFixture(delay:640)
     }

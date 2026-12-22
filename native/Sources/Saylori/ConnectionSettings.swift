@@ -37,7 +37,7 @@ struct ConnectionSettings:View {
                 Spacer()
                 Link("豆包控制台 ↗",destination:URL(string:"https://console.volcengine.com/speech/service/10030")!)
             }.buttonStyle(.plain).font(.system(size:11)).foregroundStyle(Brand.accent)
-            Text("中英文字保存在这台 Mac。即时预览可能会校正，会议记录以最终译文为准。")
+            Text("云端会收到所选声音并按用量计费。检查连接不会自动启用云端翻译。")
                 .font(.system(size:11)).lineSpacing(2).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         }.onDisappear{focus=nil}
     }

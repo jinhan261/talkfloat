@@ -34,6 +34,74 @@ final class ArchiveDestinationTests:XCTestCase {
         addTeardownBlock{try? FileManager.default.removeItem(at:root)}
         return(root,records,root.appendingPathComponent("Recovery"))
     }
+    func testRerouteRecoveryRequiresExplicitChoiceAndPreservesConflicts() async throws {
+        let (root, old, recovery) = try folders()
+        let first = TranscriptStore(directory: old, recoveryDirectory: recovery)
+        let original = try await first.save(record())
+        let name = try XCTUnwrap(original).lastPathComponent
+        let other = root.appendingPathComponent("Other")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: old, to: root.appendingPathComponent("Detached"))
+        let restarted = TranscriptStore(directory: other, recoveryDirectory: recovery)
+        do { try await restarted.recoverInterrupted(); XCTFail("Missing volume") } catch {}
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: other.path).isEmpty)
+        let target = other.appendingPathComponent(name)
+        try Data("unrelated".utf8).write(to: target)
+        do { try await restarted.recoverInterrupted(useCurrentDirectory: true); XCTFail("Conflict") } catch {}
+        XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), "unrelated")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: recovery.path).count, 1)
+        try FileManager.default.moveItem(at: target, to: root.appendingPathComponent("Unrelated"))
+        try await restarted.recoverInterrupted(useCurrentDirectory: true)
+        let markdown = try String(contentsOf: target, encoding: .utf8)
+        XCTAssertTrue(markdown.contains("我们周五见。") && markdown.contains("已恢复"))
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: recovery.path).isEmpty)
+    }
+
+    func testAutosaveDefersMarkdownButRecoversLatestRevisionAndFlushesOnPause() async throws {
+        for restart in [true, false] {
+            let (_, folder, recovery) = try folders()
+            let store = TranscriptStore(directory: folder, recoveryDirectory: recovery)
+            var value = record()
+            let first = try await store.save(value, autosaving: true)
+            let url = try XCTUnwrap(first)
+            value.revision += 1
+            value.segments[0].translation = "新的文字"
+            let deferred = try await store.save(value, autosaving: true)
+            XCTAssertNil(deferred)
+            XCTAssertFalse(try String(contentsOf: url, encoding: .utf8).contains("新的文字"))
+            if restart {
+                try await TranscriptStore(directory: folder, recoveryDirectory: recovery).recoverInterrupted()
+            } else {
+                value.revision += 1
+                value.status = "已暂停"
+                _ = try await store.save(value)
+            }
+            let markdown = try String(contentsOf: url, encoding: .utf8)
+            XCTAssertTrue(markdown.contains("新的文字") && markdown.contains(restart ? "已恢复" : "已暂停"))
+        }
+    }
+
+    func testSearchReusesSnapshotUntilRefreshOrFolderChange() async throws {
+        let (root, folder, recovery) = try folders()
+        let store = TranscriptStore(directory: folder, recoveryDirectory: recovery)
+        let saved = try await store.save(record(ended: true))
+        let index = MeetingIndex(), revision = UUID()
+        let initial = try await index.search(in: folder, revision: revision, query: "")
+        XCTAssertEqual(initial.count, 1)
+        let file = try XCTUnwrap(saved)
+        try FileManager.default.moveItem(at: file, to: root.appendingPathComponent(file.lastPathComponent))
+        let cached = try await index.search(in: folder, revision: revision, query: " 周五 ")
+        let missing = try await index.search(in: folder, revision: revision, query: "周四")
+        XCTAssertEqual(cached, initial)
+        XCTAssertTrue(missing.isEmpty)
+        let refreshed = try await index.search(in: folder, revision: UUID(), query: "")
+        XCTAssertTrue(refreshed.isEmpty)
+        let elsewhere = try await index.search(in: root, revision: revision, query: "FRIDAY")
+        XCTAssertEqual(elsewhere.count, 1)
+        let changed = try await index.search(in: folder, revision: revision, query: "")
+        XCTAssertTrue(changed.isEmpty)
+    }
+
     func testOnlyMarkdownInSelectedFolderAndCheckpointRemovedAfterEnd()async throws{
         let (_,folder,recovery)=try folders();let store=TranscriptStore(directory:folder,recoveryDirectory:recovery)
         var r=record();let saved=try await store.save(r);let url=try XCTUnwrap(saved)

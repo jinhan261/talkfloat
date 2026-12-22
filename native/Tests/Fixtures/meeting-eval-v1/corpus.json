@@ -1,0 +1,330 @@
+{
+  "schema_version": 1,
+  "id": "talkfloat-meeting-5-v1",
+  "frozen_date": "2026-11-14",
+  "language": "en-US -> zh-Hans",
+  "scope": "Five excerpts from the same public event previously used by this project; not five independent meetings or a general multilingual benchmark.",
+  "provenance": {
+    "title": "FOMC Press Conference, June 12, 2024",
+    "page": "https://www.federalreserve.gov/monetarypolicy/fomcpresconf20240612.htm",
+    "transcript": "https://www.federalreserve.gov/mediacenter/files/FOMCpresconf20240612.pdf",
+    "brightcove_account": "66043936001",
+    "brightcove_video": "6354884165112",
+    "captions_sha256": "18f55edd2de93960b85669f2550312a0e92eaf9263d15762d995ab80fa147312",
+    "source": "Federal Reserve public video and edited official transcript; reference wording cross-checked against official English captions; final PCM cuts calibrated to silence gaps after the first run revealed caption/audio offsets (roughly 1–2 seconds), not treated as exact acoustic annotations. Speaker labels are not treated as spoken names.",
+    "license_note": "Local evaluation excerpts. Third-party audio is not relicensed by the project MIT license; ignored audio is not part of the public repository."
+  },
+  "rubric": {
+    "correct": "The complete reference proposition is preserved in final Chinese, including values, entities, polarity, relations and conditions. Natural paraphrase and recognizable name transliteration are allowed.",
+    "incorrect": "The proposition is attempted but a material number/entity/relation/polarity is wrong or ambiguous.",
+    "omitted": "The reference proposition has no meaningful counterpart in final translation. Wrong facts count as incorrect, not omitted.",
+    "pending": "Not reviewed; prevents a completed quality score.",
+    "denominator": "All fixed facts; do not remove unmatched, incorrect, missing or failed samples. Multi-category facts count once in all and once in each relevant dimension.",
+    "quality_note": "Reference-fact correctness and omission rate only, not general fluency or ASR word error rate. Review final archived Chinese with evidence and an independent fixed reference. Report unsupported additions separately.",
+    "timing_note": "Fixed PCM at normal speed; same sample order, fresh app per clip, microphone off, raw cloud without preview. Playback-launch and model-event proxy; not acoustic onset or pixel latency. Full archive integrity is checked separately."
+  },
+  "cases": [
+    {
+      "id": "01-growth",
+      "title": "GDP 数字、比较关系与长句",
+      "audio": "audio/01-growth.wav",
+      "start_seconds": 74.9,
+      "end_seconds": 119.3,
+      "frames": 710400,
+      "pcm_sha256": "05db944969c4e4d5c4862109f07f7f1f80a4ec272d367405a1e608480628cc6d",
+      "reference_en": "Although GDP growth moderated from 3.4 percent in the fourth quarter of last year to 1.3 percent in the first quarter, private domestic final purchases—which excludes inventory investment, government spending, and net exports and usually sends a clearer signal on underlying demand—grew at 2.8 percent in the first quarter, nearly as strong as the second half of 2023. Growth of consumer spending has slowed from last year's robust pace but remains solid. And investment in equipment and intangibles has picked up from its anemic pace last year. Improving supply conditions have supported resilient demand and the strong performance of the U.S. economy over the past year.",
+      "checks": [
+        {
+          "id": "01-growth-01",
+          "categories": [
+            "numbers"
+          ],
+          "reference_en": "GDP growth moderated from 3.4 percent in the fourth quarter of last year to 1.3 percent in the first quarter",
+          "expected_zh": "GDP 增速从去年第四季度的 3.4% 降至第一季度的 1.3%；季度、数值与下降方向均正确。"
+        },
+        {
+          "id": "01-growth-02",
+          "categories": [
+            "numbers"
+          ],
+          "reference_en": "private domestic final purchases grew at 2.8 percent in the first quarter",
+          "expected_zh": "国内私人最终购买在第一季度增长 2.8%；不能把 2.8% 误接到 GDP。"
+        },
+        {
+          "id": "01-growth-03",
+          "categories": [
+            "meaning"
+          ],
+          "reference_en": "excludes inventory investment, government spending, and net exports",
+          "expected_zh": "国内私人最终购买排除库存投资、政府支出和净出口；三项均保留。"
+        },
+        {
+          "id": "01-growth-04",
+          "categories": [
+            "meaning"
+          ],
+          "reference_en": "usually sends a clearer signal on underlying demand",
+          "expected_zh": "该指标通常能更清楚地反映潜在／基础需求。"
+        },
+        {
+          "id": "01-growth-05",
+          "categories": [
+            "numbers"
+          ],
+          "reference_en": "nearly as strong as the second half of 2023",
+          "expected_zh": "强劲程度接近 2023 年下半年；年份、半年度及接近关系正确。"
+        },
+        {
+          "id": "01-growth-06",
+          "categories": [
+            "meaning"
+          ],
+          "reference_en": "Growth of consumer spending has slowed from last year's robust pace but remains solid",
+          "expected_zh": "消费支出增速较去年放缓，但仍稳健；转折两侧均保留。"
+        },
+        {
+          "id": "01-growth-07",
+          "categories": [
+            "meaning"
+          ],
+          "reference_en": "investment in equipment and intangibles has picked up from its anemic pace last year",
+          "expected_zh": "设备和无形资产投资较去年疲弱的增速回升；不是资产价格上涨。"
+        },
+        {
+          "id": "01-growth-08",
+          "categories": [
+            "meaning"
+          ],
+          "reference_en": "Improving supply conditions have supported resilient demand and the strong performance of the U.S. economy over the past year",
+          "expected_zh": "供给条件改善支持了需求韧性及过去一年美国经济的强劲表现。"
+        }
+      ]
+    },
+    {
+      "id": "02-expectations",
+      "title": "通胀预期、关键信息与小数",
+      "audio": "audio/02-expectations.wav",
+      "start_seconds": 231.8,
+      "end_seconds": 261.7,
+      "frames": 478400,
+      "pcm_sha256": "3a058dceb2f2bd70a47cd903da6a0cc61ae793dcc10d255f19a1ff286156e59e",
+      "reference_en": "The inflation data received earlier this year were higher than expected, though more recent monthly readings have eased somewhat. Longer-term inflation expectations appear to remain well anchored, as reflected in a broad range of surveys of households and businesses and forecasters, as well as measures from financial markets. The median projection in the SEP for total PCE inflation is 2.6 percent this year, 2.3 percent next year, and 2.0 percent in 2026.",
+      "checks": [
+        {
+          "id": "02-expectations-01",
+          "categories": [
+            "meaning"
+          ],
+          "reference_en": "earlier this year were higher than expected, though more recent monthly readings have eased somewhat",
+          "expected_zh": "年初通胀高于预期，但最近月度数据有所回落；时序与转折均正确。"
+        },
+        {
+          "id": "02-expectations-02",
+          "categories": [
+            "meaning"
+          ],
+          "reference_en": "Longer-term inflation expectations appear to remain well anchored",
+          "expected_zh": "长期通胀预期仍稳固／保持稳定；只译为“看起来很好”不算正确。"
+        },
+        {
+          "id": "02-expectations-03",
+          "categories": [
+            "meaning"
+          ],
+          "reference_en": "surveys of households and businesses and forecasters, as well as measures from financial markets",
+          "expected_zh": "证据覆盖家庭、企业、预测者调查及金融市场指标；不省略整类来源。"
+        },
+        {
+          "id": "02-expectations-04",
+          "categories": [
+            "numbers"
+          ],
+          "reference_en": "total PCE inflation is 2.6 percent this year",
+          "expected_zh": "总体 PCE 通胀预测中位数：今年 2.6%；不能写成 26、26% 或核心 CPI。"
+        },
+        {
+          "id": "02-expectations-05",
+          "categories": [
+            "numbers"
+          ],
+          "reference_en": "2.3 percent next year",
+          "expected_zh": "总体 PCE 通胀预测：明年 2.3%。"
+        },
+        {
+          "id": "02-expectations-06",
+          "categories": [
+            "numbers"
+          ],
+          "reference_en": "2.0 percent in 2026",
+          "expected_zh": "总体 PCE 通胀预测：2026 年 2.0%。"
+        }
+      ]
+    },
+    {
+      "id": "03-policy-risks",
+      "title": "否定、政策条件与双向风险",
+      "audio": "audio/03-policy-risks.wav",
+      "start_seconds": 322.2,
+      "end_seconds": 358.9,
+      "frames": 587200,
+      "pcm_sha256": "e442c4d5d81179b36a5250aedd50271d412d7caf567a95cc3314d73b1497f490",
+      "reference_en": "So far this year, the data have not given us that greater confidence. The most recent inflation readings have been more favorable than earlier in the year, however, and there has been modest further progress toward our inflation objective. We will need to see more good data to bolster our confidence that inflation is moving sustainably toward 2 percent. We know that reducing policy restraint too soon or too much could result in a reversal of the progress that we've seen on inflation. At the same time, reducing policy restraint too late or too little could unduly weaken economic activity and employment.",
+      "checks": [
+        {
+          "id": "03-policy-risks-01",
+          "categories": [
+            "meaning"
+          ],
+          "reference_en": "the data have not given us that greater confidence",
+          "expected_zh": "今年迄今数据尚未提供更强信心；必须保留否定。"
+        },
+        {
+          "id": "03-policy-risks-02",
+          "categories": [
+            "meaning"
+          ],
+          "reference_en": "more favorable than earlier in the year, and there has been modest further progress",
+          "expected_zh": "最新通胀数据比年初有利，向目标又取得温和进展。"
+        },
+        {
+          "id": "03-policy-risks-03",
+          "categories": [
+            "numbers",
+            "meaning"
+          ],
+          "reference_en": "more good data ... inflation is moving sustainably toward 2 percent",
+          "expected_zh": "还需更多良好数据，增强通胀持续向 2% 回落的信心；条件、持续性和数字均保留。"
+        },
+        {
+          "id": "03-policy-risks-04",
+          "categories": [
+            "meaning"
+          ],
+          "reference_en": "reducing policy restraint too soon or too much could result in a reversal of the progress ... on inflation",
+          "expected_zh": "过早或过度放松政策可能逆转抑制通胀的进展；不能译成通胀改善。"
+        },
+        {
+          "id": "03-policy-risks-05",
+          "categories": [
+            "meaning"
+          ],
+          "reference_en": "reducing policy restraint too late or too little could unduly weaken economic activity and employment",
+          "expected_zh": "过晚或过少放松政策可能过度削弱经济活动和就业；两种风险不能颠倒。"
+        }
+      ]
+    },
+    {
+      "id": "04-steve",
+      "title": "Steve Liesman、自我介绍与预测追问",
+      "audio": "audio/04-steve.wav",
+      "start_seconds": 488.8,
+      "end_seconds": 528.3,
+      "frames": 632000,
+      "pcm_sha256": "fc978a2a383fc82de5cf4925b40259e1a184afdc2e993c03e0626cfffdae29ae",
+      "reference_en": "Thank you, Mr. Chairman. Steve Liesman, CNBC. Just wondering if you could walk me through the Committee's average inflation forecast—core PCE is now forecast to be 2.8 percent by the year-end. It's already 2.75, and after today's number, there were several forecasts on the street that it would be 2.6 at the end of this month. Does that tell you that the average official expects no further progress in inflation and, in fact, that it's going to get worse? And if you have this wrong, doesn't it mean that you sort of—you, you could have wrong the outlook for rates there?",
+      "checks": [
+        {
+          "id": "04-steve-01",
+          "categories": [
+            "names"
+          ],
+          "reference_en": "Steve Liesman, CNBC",
+          "expected_zh": "保留 Steve Liesman（史蒂夫·莱斯曼／利斯曼等可辨识译名）及 CNBC；不能译作 policeman／警察。"
+        },
+        {
+          "id": "04-steve-02",
+          "categories": [
+            "numbers"
+          ],
+          "reference_en": "core PCE ... 2.8 percent by the year-end",
+          "expected_zh": "核心 PCE 年底预测为 2.8%；不是当前值或总体 PCE。"
+        },
+        {
+          "id": "04-steve-03",
+          "categories": [
+            "numbers"
+          ],
+          "reference_en": "It's already 2.75",
+          "expected_zh": "当前值已经为 2.75（语境为百分比）；小数点与当前时点保留。"
+        },
+        {
+          "id": "04-steve-04",
+          "categories": [
+            "numbers"
+          ],
+          "reference_en": "several forecasts ... 2.6 at the end of this month",
+          "expected_zh": "一些预测认为本月底会到 2.6%；不是年底，也不能译成 26。"
+        },
+        {
+          "id": "04-steve-05",
+          "categories": [
+            "meaning"
+          ],
+          "reference_en": "the average official expects no further progress in inflation ... going to get worse",
+          "expected_zh": "记者询问官员是否预期通胀不再改善、甚至恶化；保留疑问／推论语气。"
+        },
+        {
+          "id": "04-steve-06",
+          "categories": [
+            "meaning"
+          ],
+          "reference_en": "if you have this wrong ... wrong the outlook for rates",
+          "expected_zh": "通胀判断若错，是否意味着利率前景判断也可能错；保留条件关系。"
+        }
+      ]
+    },
+    {
+      "id": "05-nick",
+      "title": "Nick Timiraos、人数与降息条件",
+      "audio": "audio/05-nick.wav",
+      "start_seconds": 642.65,
+      "end_seconds": 673.8,
+      "frames": 498400,
+      "pcm_sha256": "d9409308b84a85b3d0b6734b71c4dcd3e8dd7e5d8353aaf7eb1aa842882255c0",
+      "reference_en": "Nick Timiraos of the Wall Street Journal. Chair Powell, if I look at the, the rate projections, I see 15 of the 19 that are anticipating either one or two cut—two cuts this year—fairly evenly split between the two. And so I wonder if you could explain a little more the nuances or the differences there. Would two or three more inflation readings like the one that we saw this morning make a September interest rate cut possible?",
+      "checks": [
+        {
+          "id": "05-nick-01",
+          "categories": [
+            "names"
+          ],
+          "reference_en": "Nick Timiraos of the Wall Street Journal",
+          "expected_zh": "保留 Nick Timiraos（尼克·蒂米劳斯等可辨识译名）及《华尔街日报》；仅保留 Nick 不算全名正确。"
+        },
+        {
+          "id": "05-nick-02",
+          "categories": [
+            "names"
+          ],
+          "reference_en": "Chair Powell",
+          "expected_zh": "称呼鲍威尔主席；保留身份与姓名，不误译为普通名词。"
+        },
+        {
+          "id": "05-nick-03",
+          "categories": [
+            "numbers"
+          ],
+          "reference_en": "15 of the 19",
+          "expected_zh": "19 位中有 15 位；不能倒置为 15 位中有 19 位。"
+        },
+        {
+          "id": "05-nick-04",
+          "categories": [
+            "numbers"
+          ],
+          "reference_en": "either one or two cuts this year—fairly evenly split between the two",
+          "expected_zh": "预计今年降息一次或两次，两类人数大致均分；口语自我修正不额外扣分。"
+        },
+        {
+          "id": "05-nick-05",
+          "categories": [
+            "numbers",
+            "meaning"
+          ],
+          "reference_en": "two or three more inflation readings ... make a September interest rate cut possible",
+          "expected_zh": "再有两到三次类似今早的通胀数据，是否可能支持九月降息；数字、月份与条件疑问均保留。"
+        }
+      ]
+    }
+  ]
+}
