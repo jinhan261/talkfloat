@@ -26,7 +26,9 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CORPUS = ROOT / "native/Tests/Fixtures/meeting-eval-v1/corpus.json"
 PROTOCOL = {
     "version": "talkfloat-meeting-playback-v1",
-    "source": "system", "microphone": False, "cloud_preview": False,
+    "source": "system", "microphone": False,
+    # No cloud engine exists any more. The field keeps older local runs comparable.
+    "cloud_preview": False,
     "order": "manifest", "fresh_app_per_case": True,
     "pre_playback_seconds": 2.0, "post_playback_seconds": 8.0,
     "harness_finish_grace_seconds": 5.0, "afplay_gain": 1.0,
@@ -181,7 +183,7 @@ def run_case(app, case, corpus_path, out, engine):
     if app_processes():
         raise RuntimeError("TalkFloat is already running; finish/quit it normally before evaluating")
     out.mkdir()
-    args = ["--meeting-test", str(out), "--engine", engine, "--system-test", "--no-cloud-preview"]
+    args = ["--meeting-test", str(out), "--engine", engine, "--system-test"]
     launch = ["/usr/bin/open", "-n", "-a", str(app), "--stdout", str(out / "app-console.log"),
               "--stderr", str(out / "app-console.log"), "--args", *args]
     subprocess.run(launch, check=True)
@@ -253,8 +255,6 @@ def run_suite(args):
     app = Path(args.app).expanduser().resolve()
     binary = app / "Contents/MacOS/TalkFloat"
     if not binary.is_file(): raise ValueError("Missing TalkFloat app executable")
-    if args.engine == "doubao" and not args.accept_cloud_cost:
-        raise ValueError("Doubao sends these public clips to the configured service and incurs usage; add --accept-cloud-cost")
     if app_processes(): raise RuntimeError("TalkFloat is running; do not interrupt an existing session")
     out = Path(args.output).expanduser().resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -329,21 +329,8 @@ def timings(out):
         if event.get("origin") != "system" or not event.get("text"): continue
         if event.get("kind") == "caption-update":
             if event.get("translationFinal"): finals.append(event)
-        elif event.get("kind") == "event" and event.get("type") in (654, 655):
-            if event["type"] == 655: finals.append(event)
-    # Cloud deltas are cumulative inside each 653..655 turn, not across sentences.
-    first = None; accumulated = ""
-    for event in events:
-        if event.get("origin") != "system": continue
-        if event.get("kind") == "event":
-            if event.get("type") == 653: accumulated = ""
-            if event.get("type") == 654: accumulated += event.get("text", "")
-            if event.get("type") == 655: accumulated = event.get("text", "")
-            text = accumulated if event.get("type") in (654, 655) else ""
-        else:
-            text = event.get("text", "") if event.get("kind") == "caption-update" else ""
-        if len(re.findall(r"[\u4e00-\u9fff]", text)) >= 4:
-            first = event["time"]; break
+    first = next((e["time"] for e in events if e.get("origin") == "system" and e.get("kind") == "caption-update"
+                  and len(re.findall(r"[\u4e00-\u9fff]", e.get("text", ""))) >= 4), None)
     final = max((e["time"] for e in finals), default=None)
     return {
         "first_chinese_seconds": round(first - playback["start_wall"], 3) if first is not None else None,
@@ -497,9 +484,8 @@ def main():
     prep = commands.add_parser("prepare"); prep.add_argument("--source-wav", type=Path)
     run = commands.add_parser("run")
     run.add_argument("output", type=Path); run.add_argument("--app", default="/Applications/TalkFloat.app")
-    run.add_argument("--engine", choices=["local", "doubao"], default="local")
+    run.add_argument("--engine", choices=["local", "cohere-nano"], default="local")
     run.add_argument("--variant", required=True); run.add_argument("--config", type=Path)
-    run.add_argument("--accept-cloud-cost", action="store_true")
     review = commands.add_parser("review"); review.add_argument("output", type=Path)
     score = commands.add_parser("score"); score.add_argument("output", type=Path)
     comp = commands.add_parser("compare")

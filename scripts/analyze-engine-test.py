@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Summarize engine events against their captured-audio clocks.
+"""Summarize caption updates against their captured-audio clocks.
 
 These are model-available text timings, not manually annotated acoustic latency
 or frame-to-photon measurements. Different engine segmentation is kept explicit.
@@ -12,7 +12,7 @@ out=Path(sys.argv[1])
 events=[json.loads(line) for line in (out/'events.ndjson').read_text().splitlines()]
 status=json.loads((out/'status.json').read_text())
 record=plistlib.loads((out/'archive.plist').read_bytes()) if (out/'archive.plist').exists() else json.loads(Path(status['archivePath']).with_suffix('.json').read_text())
-engine=record.get('engine','doubao')
+engine=record.get('engine')
 frames=[e for e in events if e['kind']=='audio-send']
 anchors={}
 for e in frames:anchors.setdefault(e['session'],[]).append(e['sendUptime']-e['audioEndMS']/1000)
@@ -25,40 +25,23 @@ def summary(values):
 
 def readable(text):return len(re.findall(r'[\u4e00-\u9fff]',text))>=4
 turns=[]
-if engine=='local':
-    byID=collections.defaultdict(list)
-    for e in events:
-        if e['kind']=='caption-update':byID[e['id']].append(e)
-    for segment in record['segments']:
-        rows=byID[segment['id']]
-        translated=[r for r in rows if r['text']]
-        finals=[r for r in rows if r['translationFinal']]
-        if not translated or not finals:continue
-        firstReadable=next((r for r in translated if readable(r['text'])),translated[0])
-        turns.append(dict(segment,first=translated[0]['uptime'],firstReadable=firstReadable['uptime'],final=finals[-1]['uptime'],firstText=translated[0]['text']))
-else:
-    pending={}
-    for e in events:
-        if e['kind']!='event':continue
-        key=e['session']
-        if e['type']==653:pending[key]={'sessionID':key,'origin':e['origin'],'startMS':e['startMS']}
-        if e['type']==654 and e['text'] and key in pending:
-            pending[key].setdefault('first',e['receivedUptime']);pending[key].setdefault('firstText',e['text'])
-            pending[key]['accumulated']=pending[key].get('accumulated','')+e['text']
-            if readable(pending[key]['accumulated']):pending[key].setdefault('firstReadable',e['receivedUptime'])
-        if e['type']==655 and e['text'] and key in pending:
-            turn=pending.pop(key);turn.update(endMS=e['endMS'],final=e['receivedUptime'],translation=e['text'])
-            turn.setdefault('first',e['receivedUptime']);turn.setdefault('firstText',e['text']);turn.setdefault('firstReadable',e['receivedUptime'])
-            match=next((s for s in record['segments'] if s['sessionID']==key and s['startMS']==turn['startMS']),None)
-            turn['source']=match['source'] if match else ''
-            turns.append(turn)
+byID=collections.defaultdict(list)
+for e in events:
+    if e['kind']=='caption-update':byID[e['id']].append(e)
+for segment in record['segments']:
+    rows=byID[segment['id']]
+    translated=[r for r in rows if r['text']]
+    finals=[r for r in rows if r['translationFinal']]
+    if not translated or not finals:continue
+    firstReadable=next((r for r in translated if readable(r['text'])),translated[0])
+    turns.append(dict(segment,first=translated[0]['uptime'],firstReadable=firstReadable['uptime'],final=finals[-1]['uptime'],firstText=translated[0]['text']))
 for turn in turns:
     anchor=anchors[turn['sessionID']]
     turn['firstAfterStartSeconds']=turn['first']-anchor-turn['startMS']/1000
     turn['finalAfterEndSeconds']=turn['final']-anchor-turn['endMS']/1000
     turn['readableAfterStartSeconds']=turn['firstReadable']-anchor-turn['startMS']/1000
     turn['segmentSeconds']=(turn['endMS']-turn['startMS'])/1000
-report={'engine':engine,'scope':__doc__,'cloudConnections':sum(e['kind']=='cloud-connection' for e in events),
+report={'engine':engine,'scope':__doc__,
         'errors':[e for e in events if e['kind'] in ('failure','microphone-failure','local-failure')],
         'queueMS':summary([e['queueMS'] for e in frames]),
         'translationComputeMS':summary([e['translateMS'] for e in events if e['kind']=='local-translation']),

@@ -4,21 +4,19 @@ import Translation
 import AVFoundation
 import SayloriCore
 
-/// Shared on-device speech/translation pipeline. Cloud preview keeps the latest
-/// hypothesis; complete mode also preserves and drains every recognized final.
-@available(macOS 26.4, *)
+/// Speech recognition and translation on this Mac for one audio stream. A draft
+/// may be replaced by a newer one; every recognized final is kept and drained.
 @MainActor final class FastPreview {
     private let sessionID:String
     private let origin:AudioOrigin
-    private let complete:Bool
     private let mode: TranslationMode
     private var cohere: Bool { mode.isCohere }
-    private let translator=TranslationSession(installedSource:Locale.Language(identifier:"en"),target:Locale.Language(identifier:"zh-Hans"),preferredStrategy:.lowLatency)
+    private let translator: MeetingTranslator
     private var analyzer:SpeechAnalyzer?
     private var inputTask:Task<Void,Never>?
     private var resultTask:Task<Void,Never>?
     private var translationTask:Task<Void,Never>?
-    private var pending:CaptionSegment?
+    private var warmTask: Task<Void, Never>?
     private var queue=LocalTranslationQueue()
     private var identities=LocalSpeechIdentity()
     private var ended=false
@@ -38,9 +36,11 @@ import SayloriCore
     var onCaption:((CaptionSegment)->Void)?
     var onWithdrawDraft: ((UUID) -> Void)?
     var onFailure:((String)->Void)?
-    init(sessionID:String,origin:AudioOrigin,complete:Bool=false,mode:TranslationMode = .local){
+    init(sessionID:String,origin:AudioOrigin,mode:TranslationMode = .local,
+         glossary: MeetingGlossary = MeetingGlossary()){
+        translator = MeetingTranslator(glossary: glossary)
         self.mode=mode
-        self.sessionID=sessionID;self.origin=origin;self.complete=complete
+        self.sessionID=sessionID;self.origin=origin
         let pair=AsyncStream<Data>.makeStream(bufferingPolicy:.bufferingOldest(Self.bufferedPackets))
         packets=pair.stream;continuation=pair.continuation
     }
@@ -78,7 +78,7 @@ import SayloriCore
     }
     private func fail(_ message:String){
         guard !hasFailure,!ended else{return};hasFailure=true
-        onFailure?(complete ? message:message+"豆包翻译继续。")
+        onFailure?(message)
     }
     private func recognize(_ text:String, start:Int, end:Int, final:Bool) {
         guard !ended, !PreviewText.normalized(text).isEmpty else { return }
@@ -90,14 +90,14 @@ import SayloriCore
         item.endMS=end;item.source=text;item.origin=origin
         item.provisional=true;item.sourceFinal=final
         TestDiagnostics.record("local-asr",["session":sessionID,"origin":origin.rawValue,"startMS":start,"endMS":end,"text":text,"final":final,"uptime":ProcessInfo.processInfo.systemUptime])
-        if complete { onCaption?(item) }
+        onCaption?(item)
         if cohere || final || text.split(whereSeparator:{$0.isWhitespace}).count >= 2 { enqueue(item) }
     }
 
     private func startCohere() async throws {
         let worker = CohereWorker.shared
         let id = sessionID
-        var replies = try await worker.open(id).makeAsyncIterator()
+        var replies = try await worker.open(id, origin: origin).makeAsyncIterator()
         let timeout = Task { [weak self] in
             try? await Task.sleep(for:.seconds(60))
             guard !Task.isCancelled, let self, !self.ended else { return }
@@ -149,6 +149,7 @@ import SayloriCore
     }
 
     func start() async throws {
+        warmTask = Task { [translator] in await translator.warm() }
         if cohere { try await startCohere(); return }
         let transcriber=SpeechTranscriber(locale:Locale(identifier:"en-US"),preset:.timeIndexedProgressiveTranscription)
         let engine=SpeechAnalyzer(modules:[transcriber]);analyzer=engine
@@ -156,7 +157,7 @@ import SayloriCore
               let source=AVAudioFormat(commonFormat:.pcmFormatInt16,sampleRate:16000,channels:1,interleaved:false),
               let converter=AVAudioConverter(from:source,to:format) else{throw SayError.message("本地识别音频格式不可用")}
         let context = AnalysisContext()
-        context.contextualStrings[.general] = MeetingLanguage.speechContext
+        context.contextualStrings[.general] = translator.glossary.entries.map(\.english) + MeetingLanguage.speechContext
         try? await engine.setContext(context)
         try await engine.prepareToAnalyze(in:format)
         try Task.checkCancellation()
@@ -210,7 +211,7 @@ import SayloriCore
         }
     }
     private func enqueue(_ item:CaptionSegment){
-        do{if complete{try queue.enqueue(item)}else{pending=item}}
+        do{try queue.enqueue(item)}
         catch{fail(error.localizedDescription);return}
         guard translationTask==nil else{return}
         translationTask=Task{[weak self] in
@@ -219,81 +220,53 @@ import SayloriCore
                 // Deliver the first draft and finals immediately. While speech
                 // changes rapidly, translate only the latest pending draft.
                 let due = lastRequest.addingTimeInterval(0.16)
-                while !draining && !queue.hasFinal && pending?.sourceFinal != true && Date() < due && !Task.isCancelled {
+                while !draining && !queue.hasFinal && Date() < due && !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(20))
                 }
                 guard !Task.isCancelled, !ended else { break }
-                let selected:CaptionSegment?
-                if complete{selected=queue.next()}else{selected=pending;pending=nil}
-                guard let value=selected else{break}
+                guard let value=queue.next() else{break}
                 lastRequest=Date()
                 do{
-                    let text=cohere || (complete && value.sourceFinal) ? value.source:PreviewText.translationInput(value.source,stable:value.sourceFinal)
-                    let target: String
+                    let text=cohere || value.sourceFinal ? value.source:PreviewText.translationInput(value.source,stable:false)
+                    let target: MeetingTranslator.Result
                     if let cached = lastTranslation, cached.source == text && !value.sourceFinal {
-                        target = cached.text
+                        target = .init(cached.text)
                     } else {
-                        do { target = try await translatedText(text, final: value.sourceFinal) }
+                        do { target = try await translator.translate(text, mixed: cohere, final: value.sourceFinal) }
                         catch {
                             // A newer draft replaces a failed one anyway. A final has no successor.
                             guard value.sourceFinal, !(error is CancellationError), !Task.isCancelled, !ended else { throw error }
                             try await Task.sleep(for: .milliseconds(250))
-                            target = try await translatedText(text, final: true)
+                            target = try await translator.translate(text, mixed: cohere, final: true)
                         }
-                        lastTranslation = (text, target)
+                        lastTranslation = (text, target.text)
                     }
                     failures = 0
                     guard !Task.isCancelled,!ended else{break}
-                    if !complete,let newer=pending,newer.startMS>value.endMS+800{continue}
                     var translated=value
-                    translated.translation=target.applyingTransform(StringTransform("Traditional-Simplified"),reverse:false) ?? target
+                    translated.translation = target.text.applyingTransform(StringTransform("Traditional-Simplified"), reverse: false) ?? target.text
+                    translated.checkSource = target.checkSource ? true : nil
                     translated.translationStarted=true
-                    translated.translationFinal=complete && value.sourceFinal
+                    translated.translationFinal=value.sourceFinal
                     translated.provisional = !translated.translationFinal
                     translated.previewUpdatedAt=Date()
                     TestDiagnostics.record("local-translation",["session":sessionID,"origin":origin.rawValue,"startMS":value.startMS,"endMS":value.endMS,"source":value.source,"text":translated.translation,"final":translated.translationFinal,"uptime":ProcessInfo.processInfo.systemUptime,"translateMS":Date().timeIntervalSince(lastRequest)*1000,"pending":queue.count])
                     onCaption?(translated)
-                    if queue.count == 0 && pending == nil { break }
+                    if queue.count == 0 { break }
                 }catch{
                     guard !Task.isCancelled, !ended else { break }
                     failures += 1
                     TestDiagnostics.record("local-translation-retry", ["origin": origin.rawValue, "failures": failures])
                     // The recognized English is already on screen and in the record.
                     if failures >= Self.failureLimit { fail("本地中文翻译已停止："+error.localizedDescription); break }
-                    if queue.count == 0 && pending == nil { break }
+                    if queue.count == 0 { break }
                 }
             }
             translationTask=nil
         }
     }
-    private func translateEnglish(_ text: String, final: Bool) async throws -> String {
-        let natural: String
-        if let cached = lastTranslation, cached.source == text { natural = cached.text }
-        else { natural = try await translator.translate(text).targetText }
-        guard final else { return natural }
-        try Task.checkCancellation()
-        let plan = await Task.detached(priority: .userInitiated) { MeetingLanguage(text) }.value
-        guard plan.hasFacts, !plan.preservesFacts(in: natural) else { return natural }
-        try Task.checkCancellation()
-        do {
-            let marked = try await translator.translate(plan.input).targetText
-            return plan.restoring(marked) ?? natural
-        } catch is CancellationError { throw CancellationError() }
-        catch { return natural }
-    }
-
     func translatedText(_ text: String, final: Bool) async throws -> String {
-        if cohere, text.range(of: #"[\p{Han}]"#, options: .regularExpression) != nil {
-            let source = text as NSString
-            let result = NSMutableString(string: text)
-            for range in MeetingLanguage.englishRanges(in: text).reversed() {
-                try Task.checkCancellation()
-                let translated = try await translateEnglish(source.substring(with: range), final: final)
-                result.replaceCharacters(in: range, with: translated)
-            }
-            return result as String
-        }
-        return try await translateEnglish(text, final: final)
+        try await translator.translate(text, mixed: cohere, final: final).text
     }
 
     func finish() async ->Bool {
@@ -317,10 +290,10 @@ import SayloriCore
         await stop();return ok
     }
     func stop() async {
-        ended=true;continuation.finish();pending=nil;queue.removeAll();lastTranslation=nil
-        translationTask?.cancel();translator.cancel();inputTask?.cancel();resultTask?.cancel()
+        ended=true;continuation.finish();queue.removeAll();lastTranslation=nil
+        translationTask?.cancel();warmTask?.cancel();translator.cancel();inputTask?.cancel();resultTask?.cancel()
         if cohere { await CohereWorker.shared.close(sessionID) }
         await analyzer?.cancelAndFinishNow()
-        inputTask=nil;resultTask=nil;translationTask=nil;analyzer=nil
+        inputTask=nil;resultTask=nil;translationTask=nil;warmTask=nil;analyzer=nil
     }
 }

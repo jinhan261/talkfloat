@@ -33,8 +33,8 @@ import SayloriCore
         model.localModelNotice="正在准备英语识别和中文翻译资源…"
     }
     func runSample(){
-        guard !working,!model.active,!model.hasMeeting,!model.shield,model.canStart,!runningFromReadOnlyVolume else{return}
-        guard !model.mode.isLocal || model.localModelsReady else{result="请先准备本地语言资源。";return}
+        guard !working,!model.active,!model.hasMeeting,!model.shield,!runningFromReadOnlyVolume else{return}
+        guard model.localModelsReady else{result="请先准备本地语言资源。";return}
         guard let sample=Bundle.main.url(forResource:"EnglishSample",withExtension:"aiff") else{result="示例音频缺失，请重新安装 TalkFloat。";return}
         let previousSource=model.source,previousMic=model.microphoneEnabled
         working=true;model.setupInProgress=true;ownsSession=true;samplePassed=false

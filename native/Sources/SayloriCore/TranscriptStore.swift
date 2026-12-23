@@ -67,15 +67,18 @@ public actor TranscriptStore {
             try FileManager.default.createDirectory(at:destination,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
         }
         let markdown=destination.appendingPathComponent(filename(record))
-        let data = Data(record.markdown.utf8)
-        if redirect {
-            // A different destination may already contain an unrelated file.
+        let content = record.markdown
+        let data = Data(content.utf8)
+        if redirect || (recovering && !FileManager.default.fileExists(atPath: markdown.path)) {
+            // Never overwrite a collision when redirecting or creating a
+            // missing recovery target, including a dangling symbolic link.
             let temporary = destination.appendingPathComponent(".talkfloat-recovery-\(UUID())")
             try data.write(to: temporary, options: .withoutOverwriting)
             defer { try? FileManager.default.removeItem(at: temporary) }
             try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:temporary.path)
             try FileManager.default.moveItem(at: temporary, to: markdown)
         } else {
+            if recovering { try checkRecoveryTarget(markdown, expected: content) }
             try data.write(to: markdown, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:markdown.path)
         }
@@ -87,6 +90,20 @@ public actor TranscriptStore {
         }
         return markdown
     }
+
+    // The original path may have been reused after a crash. Match only the
+    // stable header (app format, start time, source) because the latest private
+    // checkpoint may legitimately contain newer text than the file on disk.
+    private func checkRecoveryTarget(_ url: URL, expected: String) throws {
+        let flags = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard flags.isRegularFile == true, flags.isSymbolicLink == false,
+              let marker = expected.range(of: "\n状态：") else { throw CocoaError(.fileWriteFileExists) }
+        let header = Data(expected[..<marker.upperBound].utf8)
+        let reader = try FileHandle(forReadingFrom: url)
+        defer { try? reader.close() }
+        guard try reader.read(upToCount: header.count) == header else { throw CocoaError(.fileWriteFileExists) }
+    }
+
     public func recoverInterrupted(legacyDirectory: URL? = nil, useCurrentDirectory: Bool = false) throws {
         if let legacyDirectory{try migrateLegacy(in:legacyDirectory)}
         guard FileManager.default.fileExists(atPath:recoveryDirectory.path) else{return}

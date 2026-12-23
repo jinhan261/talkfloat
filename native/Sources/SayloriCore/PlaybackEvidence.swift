@@ -1,13 +1,13 @@
 import Foundation
 
-/// Suppress weak loudspeaker residue only in speculative on-device ASR. The
-/// untouched microphone packet always goes to AST. Zeroing preserves audio time.
-public final class PreviewAudioGate:@unchecked Sendable {
+/// Compare the microphone with the meeting sound playing at the same time. The
+/// packets themselves are never changed. The evidence only helps to tell the
+/// loudspeaker from a person after both were recognized.
+public final class PlaybackEvidence:@unchecked Sendable {
     private let lock=NSLock()
     private let microphoneLock = NSLock()
     private var lastSystemVoice = -Double.infinity
     private var lastNearVoice = -Double.infinity
-    private var suppressed=0
     private struct Evidence {let end:Double;let duration:Double;let weakLeak:Bool;let nearVoice:Bool;let correlation:Double}
     private var evidence:[Evidence]=[]
     private let correlation=PlaybackCorrelation()
@@ -23,29 +23,25 @@ public final class PreviewAudioGate:@unchecked Sendable {
         let level=Self.peak(data)
         lock.withLock{correlation.observeSystem(data,end:now);if level>0.003{lastSystemVoice=now}}
     }
-    public func microphonePreview(_ data:Data,now:Double=ProcessInfo.processInfo.systemUptime)->Data {
+    public func observeMicrophone(_ data:Data,now:Double=ProcessInfo.processInfo.systemUptime){
         let level=Self.peak(data)
         // Keep mic arrivals ordered across route changes, but release the
         // shared lock before the 121-lag comparison so system audio can flow.
         microphoneLock.lock()
         defer { microphoneLock.unlock() }
-        let (mute, weakLeak, comparison) = lock.withLock {
+        let (weakLeak, comparison) = lock.withLock {
             if level>=0.008{lastNearVoice=now}
-            let weakEcho=now-lastSystemVoice<0.45 && level<0.008 && now-lastNearVoice>0.30
-            // Much stricter than speculative preview gating. This evidence is used
-            // only to classify very weak cloud hallucinations during playback.
+            // Strict on purpose. A match may hide a whole caption, so it must be
+            // residue far too weak for a person next to this Mac.
             let leak = now - lastSystemVoice < 0.45 && level < 0.003 && now - lastNearVoice > 0.30
-            return (weakEcho, leak, correlation.observeMicrophone(data, end: now))
+            return (leak, correlation.observeMicrophone(data, end: now))
         }
         let score = comparison.score()
         lock.withLock {
             evidence.append(Evidence(end:now,duration:Double(data.count)/32000,weakLeak:weakLeak,nearVoice:level>=0.008,correlation:score))
             if evidence.count>2400{evidence.removeFirst(400)}
-            if mute{suppressed+=1}
         }
-        return mute ? Data(count:data.count):data
     }
-    public var suppressedPackets:Int{lock.withLock{suppressed}}
     public var latestCorrelation:Double{lock.withLock{evidence.last?.correlation ?? 0}}
     public func playbackConfidence(start:Double,end:Double)->Double {
         guard end-start>=0.4 else{return 0}

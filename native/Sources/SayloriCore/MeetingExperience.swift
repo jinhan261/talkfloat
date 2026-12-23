@@ -2,14 +2,13 @@ import Foundation
 
 /// Resolve once per meeting. The archive still records the concrete engine.
 public enum MeetingEngine: String, CaseIterable, Sendable {
-    case automatic, apple, nano, cloud
+    case automatic, apple, nano
 
     public func resolve(nanoReady: Bool) -> TranslationMode {
         switch self {
         case .automatic: return nanoReady ? .cohereNano : .local
         case .apple: return .local
         case .nano: return .cohereNano
-        case .cloud: return .doubao
         }
     }
 
@@ -17,7 +16,6 @@ public enum MeetingEngine: String, CaseIterable, Sendable {
         switch mode {
         case .local: self = .apple
         case .cohereNano: self = .nano
-        case .doubao: self = .cloud
         }
     }
 }

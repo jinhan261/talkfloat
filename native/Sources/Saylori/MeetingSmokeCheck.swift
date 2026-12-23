@@ -3,7 +3,7 @@ import AVFoundation
 import SayloriCore
 
 /// Offline integration harness. Only synthetic text and the bundled sample are
-/// used. It has no code path to the microphone, system tap or cloud service.
+/// used. It has no code path to the microphone or system tap.
 @MainActor enum MeetingSmokeCheck {
     static func run() async throws {
         let base = FileManager.default.temporaryDirectory
@@ -20,8 +20,6 @@ import SayloriCore
         let model = SessionModel(reviewOnly: true, archiveStore: store)
         model.compact = false
         model.setPrivacy(true)
-        model.selectEngine(.cloud)
-        try require(model.mode.isLocal, "privacy did not prevent cloud selection")
         model.beginMeeting()
         model.phase = .live
         model.visible = true
@@ -83,29 +81,26 @@ import SayloriCore
         }
         print("Global shortcuts registered: \(shortcuts.keys.count)/3")
         if CommandLine.arguments.contains("--offline-audio") {
-            if #available(macOS 26.4, *) {
-                if await FastPreview.available() { try await replay(.local) }
-                else { print("SKIP Apple speech resources missing") }
-                if CohereWorker.installed, await FastPreview.translationInstalled() {
-                    try await replay(.cohereNano)
-                    try await checkBilingualSpeech()
-                    let pipeline = FastPreview(sessionID: "mixed-fixture", origin: .system, complete: true, mode: .cohereNano)
-                    let sentence = "预算已经确认，please send the report by Friday，下午开会。"
-                    let zh = try await pipeline.translatedText(sentence, final: true)
-                    await pipeline.stop()
-                    try require(zh.hasPrefix("预算已经确认，") && zh.hasSuffix("，下午开会。") && !zh.contains("send") && !zh.contains("TFQ"), "mixed text")
-                    print("Mixed text: " + zh)
-                }
-                else { print("SKIP mixed speech resources missing") }
+            if await FastPreview.available() { try await replay(.local) }
+            else { print("SKIP Apple speech resources missing") }
+            if CohereWorker.installed, await FastPreview.translationInstalled() {
+                try await replay(.cohereNano)
+                try await checkBilingualSpeech()
+                let pipeline = FastPreview(sessionID: "mixed-fixture", origin: .system, mode: .cohereNano)
+                let sentence = "预算已经确认，please send the report by Friday，下午开会。"
+                let zh = try await pipeline.translatedText(sentence, final: true)
+                await pipeline.stop()
+                try require(zh.hasPrefix("预算已经确认，") && zh.hasSuffix("，下午开会。") && !zh.contains("send") && !zh.contains("TFQ"), "mixed text")
+                print("Mixed text: " + zh)
             }
+            else { print("SKIP mixed speech resources missing") }
         }
     }
 
-    @available(macOS 26.4, *)
     private static func checkBilingualSpeech() async throws {
         for origin in [AudioOrigin.system, .microphone] {
             let channel = "bilingual-\(origin.rawValue)"
-            let pipeline = FastPreview(sessionID: channel, origin: origin, complete: true, mode: .cohereNano)
+            let pipeline = FastPreview(sessionID: channel, origin: origin, mode: .cohereNano)
             var state = CaptionState()
             var received = 0
             pipeline.onCaption = { item in
@@ -138,7 +133,6 @@ import SayloriCore
         try require(delivered.wait(timeout: .now() + 2) == .success, "audio waited for main thread")
     }
 
-    @available(macOS 26.4, *)
     private static func replay(_ mode: TranslationMode) async throws {
         guard let url = Bundle.main.url(forResource: "EnglishSample", withExtension: "aiff") else { throw CocoaError(.fileNoSuchFile) }
         let file = try AVAudioFile(forReading: url)
@@ -159,10 +153,10 @@ import SayloriCore
         guard let words = pcm.int16ChannelData?[0], pcm.frameLength > 0 else { throw SayError.message("empty sample") }
         let bytes = Data(bytes: words, count: Int(pcm.frameLength) * 2)
         let service = LocalTranslationEngine(origin: .system, mode: mode)
-        try await service.start(Credentials())
+        try await service.start()
         let stress = CommandLine.arguments.contains("--dual-audio")
         let second = stress && mode.isCohere ? LocalTranslationEngine(origin: .microphone, mode: mode) : nil
-        try await second?.start(Credentials())
+        try await second?.start()
         let start = ProcessInfo.processInfo.systemUptime
         let receiver = Task { @MainActor in
             var state = CaptionState()
@@ -180,6 +174,10 @@ import SayloriCore
                 }
             }
             return state.segments
+        }
+        if CommandLine.arguments.contains("--stall-audio") {
+            try await stall(bytes, into: service, receiver: receiver, mode: mode)
+            return
         }
         let delivered = DispatchSemaphore(value: 0)
         let sender = Task.detached {
@@ -203,5 +201,35 @@ import SayloriCore
             try require(SampleCoverage.isComplete(segments), "missing final after background send")
             print("PASS \(mode.label) background delivery, second stream cancelled: \(second != nil)")
         }
+    }
+
+    /// Nothing is sent for 3.5 seconds, as on an overloaded Mac. The engine must
+    /// catch up in the same session, with only the oldest audio left out.
+    private static func stall(_ bytes: Data, into service: LocalTranslationEngine,
+                              receiver: Task<[CaptionSegment], Error>, mode: TranslationMode) async throws {
+        let relay = AudioRelay(service: service)
+        await relay.enable()
+        let sender = Task.detached { () -> AudioSendStats? in
+            let start = ProcessInfo.processInfo.systemUptime
+            var last: AudioSendStats?
+            for (index, offset) in stride(from: 0, to: bytes.count, by: 2560).enumerated() {
+                let due = start + Double(index + 1) * 0.08
+                if index == 40 { try await Task.sleep(for: .seconds(3.5)) }
+                let wait = due - ProcessInfo.processInfo.systemUptime
+                if wait > 0 { try await Task.sleep(for: .seconds(wait)) }
+                let packet = AudioPacket(data: bytes.subdata(in: offset..<min(offset + 2560, bytes.count)), queuedAt: due, position: offset)
+                if let stats = try await relay.forward(packet) { last = stats }
+            }
+            return last
+        }
+        let last = try await sender.value
+        let finished = await service.finish()
+        let segments = try await receiver.value
+        for item in segments { print("\(item.startMS)–\(item.endMS) ms \(item.source) → \(item.translation)") }
+        let skipped = Int(last?.skippedMS ?? 0)
+        try require(finished && skipped > 0, "stall was not absorbed")
+        try require(last?.audioEndMS == Double(bytes.count) / 32, "stall moved the audio clock")
+        try require(segments.contains { $0.source.localizedCaseInsensitiveContains("proposal") && $0.translationFinal }, "speech after the stall was lost")
+        print("PASS \(mode.label) continued after a stall, \(skipped) ms left out")
     }
 }

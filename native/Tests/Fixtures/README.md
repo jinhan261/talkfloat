@@ -12,7 +12,7 @@
 
 第二版核对点：星期二上午十点；预算 3000 美元而非 13000 美元；周五下午五点前发送修订提案。
 
-播放文件时，Saylori 音源选所有系统声音，开始翻译；该测试会按实际音频量请求豆包。真实译文验收结果另见 docs/verification.md。
+播放文件时，Saylori 音源选所有系统声音，开始翻译。真实译文验收结果另见 docs/verification.md。
 
 
 `raining-question.aiff/.wav`：2026-11-02 使用 macOS Alex 声音合成，165 wpm；“Do you think” 后 800 ms 静音，再接 “tomorrow will be raining?”；后附一句完整长句。用于复现断句问题，不是用户录音、不是实际会议。Chrome 播放页为 `prototype/raining-question-test.html`；最终播放验收待 Mac 解锁。

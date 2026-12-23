@@ -6,14 +6,13 @@ final class LocalEngineTests:XCTestCase {
         var s=CaptionSegment(sessionID:"local",startMS:start)
         s.source=text;s.sourceFinal=final;s.provisional=true;return s
     }
-    func testThreeRecognitionChoicesAndCloudBoundary() {
-        XCTAssertEqual(TranslationMode.allCases, [.local, .cohereNano, .doubao])
-        XCTAssertEqual(TranslationMode.allCases.map(\.label), ["Apple 本地", "Cohere Nano", "豆包云端"])
-        XCTAssertEqual(TranslationMode.allCases.filter(\.requiresCredentials), [.doubao])
-        XCTAssertEqual(TranslationMode.allCases.filter(\.isLocal), [.local, .cohereNano])
+    func testBothRecognitionChoicesAreLocal() {
+        XCTAssertEqual(TranslationMode.allCases, [.local, .cohereNano])
+        XCTAssertEqual(TranslationMode.allCases.map(\.label), ["Apple 本地", "Cohere Nano"])
         XCTAssertEqual(TranslationMode.allCases.filter(\.isCohere), [.cohereNano])
         XCTAssertNil(TranslationMode(rawValue: "cohere"))
         XCTAssertNil(TranslationMode(selection: "unknown"))
+        XCTAssertNil(TranslationMode(selection: "doubao"))
         for mode in TranslationMode.allCases {
             XCTAssertEqual(MeetingRecord.Engine(mode).rawValue, mode.rawValue)
         }
@@ -32,6 +31,15 @@ final class LocalEngineTests:XCTestCase {
         let restored = try JSONDecoder().decode(MeetingRecord.self, from: original)
         XCTAssertEqual(restored.engine, .legacyCohere)
         XCTAssertTrue(restored.markdown.contains("Nano 预览、完整版定稿"))
+    }
+    func testRecordsMadeWithTheRemovedCloudEngineStillOpen() throws {
+        var record = MeetingRecord(sourceName: "System")
+        record.engine = .doubao
+        let data = try JSONEncoder().encode(record)
+        XCTAssertTrue(String(decoding: data, as: UTF8.self).contains(#""engine":"doubao""#))
+        let restored = try JSONDecoder().decode(MeetingRecord.self, from: data)
+        XCTAssertEqual(restored.engine, .doubao)
+        XCTAssertTrue(restored.markdown.contains("豆包云端"))
     }
     func testNanoArchiveRestoresModeWithUnambiguousFinalModel() throws {
         var record=MeetingRecord(sourceName:"System")

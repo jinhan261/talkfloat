@@ -1,7 +1,10 @@
 # 开发与验证
 
-## 本机回归（1.0.3）
+## 本机回归（1.0.5）
 
+- `swift test --package-path native --scratch-path .build-talkfloat --arch arm64` 运行两个测试目标。关注 `MeetingLanguageTests.testMeetingFactContrastPairs` 的正误对照、`MeetingTranslatorTests` 的缓存与重译回退、`CaptionRevisionTests` 的时序和回声索引边界。翻译服务替身只验证流程。
+- `python3 -B -m unittest discover -s scripts/tests` 覆盖带底噪的停顿、轻声发言、连续语音切分与音频时钟。长会性能需另外统计真实输入的时延、CPU 和内存。
+- 检查深浅色、最小设置窗口、400 × 118 精简字幕、400 × 300 展开字幕、核对提示和术语编辑。离线样音测试与真实麦克风、蓝牙切换分别验收。
 - 先运行 `python3 -B scripts/check-repository.py --worktree`，扫描当前源码和未忽略的新文件。默认命令仍检查 Git 索引。提交前分别检查并人工复核差异。
 - Swift 测试同时覆盖核心和 App 两个目标。App 测试注入模拟采音与翻译服务，覆盖主线程阻塞、失败与停止交错、麦克风拒绝后重试、暂停并结束。测试不调用真实麦克风。
 - 签名后运行 `dist/Build.noindex/TalkFloat.app/Contents/MacOS/TalkFloat --check-meeting-experience --offline-audio --dual-audio`。该参数在内置样音路径上阻塞界面线程，检查前八个包是否仍可发送。Nano 额外开启第二路再取消。检查首路三句定稿和退出状态。
@@ -9,7 +12,7 @@
 
 ## 环境与构建
 
-本机验证环境：Apple Silicon、macOS 27.0.1、Swift 6.4.2 / macOS 27 SDK。Swift Package 最低部署 macOS 14.2，Swift 5 language mode。本地模型模式及快速预览需 macOS 26.4+ 和已下载的系统模型；较早系统的运行路径尚需实机验证。
+本机验证环境：Apple Silicon、macOS 27.0.1、Swift 6.4.2 / macOS 27 SDK。Swift Package 最低部署 macOS 26.4，Swift 5 language mode。运行需要已下载的系统语言模型。
 
 ```sh
 swift test --package-path native --scratch-path .build-talkfloat
@@ -18,7 +21,7 @@ scripts/build-app.sh
 
 构建脚本从 `native/Resources/AppIcon.png` 制作图标，输出 `dist/Build.noindex/TalkFloat.app` 和版本 ZIP，不依赖历史 HTML 原型目录。签名使用 `TALKFLOAT_SIGN_IDENTITY`，未设置时仅在本机恰有一个 Apple Development 证书时自动选择；兼容旧环境变量 `SAYLORI_SIGN_IDENTITY`；没有唯一可用证书会明确失败；开发者可以显式传入 `--ad-hoc` 做本机源码试用，绝不静默退回临时签名。证书私钥、钥匙串、签名 ZIP 不提交 Git。
 
-需要签名安装才能稳定检验系统录音权限和钥匙串读取。更换签名身份可能触发重新授权；在同一开发机上应显式固定原身份。0.8.6 分发版已完成 Developer ID 签名，DMG 公证 Accepted、票据和 Gatekeeper 验证通过，作为私有预览 Release 提供下载。
+需要签名安装才能稳定检验系统录音权限。更换签名身份可能触发重新授权；在同一开发机上应显式固定原身份。0.8.6 分发版已完成 Developer ID 签名，DMG 公证 Accepted、票据和 Gatekeeper 验证通过，作为私有预览 Release 提供下载。
 
 ### 从源码安装
 
@@ -42,12 +45,14 @@ scripts/install-local.sh --ad-hoc
 
 ## 会议体验回归（2026-12-15，1.0.0）
 
-以下命令针对已经构建的应用，在可用的 macOS 图形会话中运行。先退出日常实例，避免抢占快捷键。使用单独的临时目录和合成语句，不读取用户会议，不调用麦克风、系统收音或云端服务。
+以下命令针对已经构建的应用，在可用的 macOS 图形会话中运行。先退出日常实例，避免抢占快捷键。使用单独的临时目录和合成语句，不读取用户会议，不调用麦克风或系统收音。
 
 ```sh
 dist/Build.noindex/TalkFloat.app/Contents/MacOS/TalkFloat --check-meeting-experience --offline-audio
 dist/Build.noindex/TalkFloat.app/Contents/MacOS/TalkFloat --render-design "$(mktemp -d)"
 ```
+
+`--offline-audio` 可以另加 `--stall-audio`。它让真实的本机引擎经历 3.5 秒停顿，检查同一会话能继续、时间轴不变、停顿后的句子仍有定稿译文。
 
 第一条检查暂停和结束、回看、共享保护、隐私与试播不落盘、普通会议写入和搜索、快捷键冲突。检查输出的快捷键注册数量，确认各可用引擎的 `complete final pairs` 为真。缺少资源时出现的 `SKIP` 应单独记录。音频从内置样本转换为 16 kHz PCM，按 80 毫秒送入。计时从本机引擎启动完成到首次可读译文事件，单位毫秒。Nano 就绪时还要看到 `PASS bilingual previews, finals and withdrawal`，覆盖两路预览、定稿过滤、草稿撤回与恢复。另有混说文本翻译检查。真实会议仍需单独验证。
 
@@ -55,11 +60,11 @@ dist/Build.noindex/TalkFloat.app/Contents/MacOS/TalkFloat --render-design "$(mkt
 
 ## 自动与实机验证
 
-0.9.5 的 `scripts/run-native-test.py` 支持 `--engine local`、`--engine cohere-nano` 和 `--engine doubao`。旧参数 `cohere` 兼容映射到 Nano。用 `python3 -B -m unittest discover -s scripts/tests` 验证两路音频共用一个 Nano 实例、分别使用英语或普通话提示、独立预览和定稿、缺少 Nano 时停止，以及会议评测工具。
+0.9.5 的 `scripts/run-native-test.py` 支持 `--engine local` 和 `--engine cohere-nano`。旧参数 `cohere` 兼容映射到 Nano。用 `python3 -B -m unittest discover -s scripts/tests` 验证两路音频共用一个 Nano 实例、分别使用英语或普通话提示、独立预览和定稿、缺少 Nano 时停止，以及会议评测工具。
 
-单元测试覆盖协议编码、两路字幕配对、暂停后历史、存档修订、疑似回声、门限、布局与发送策略。DSP 样本是合成信号；既有英语生命周期样音由 macOS `say` 生成。`native/Tests/Fixtures/meeting-eval-v1` 另提供固定的公开真人会议片段，供质量与延迟回归。
+单元测试覆盖两路字幕配对、暂停后历史、存档修订、疑似回声、门限、布局与发送策略。DSP 样本是合成信号；既有英语生命周期样音由 macOS `say` 生成。`native/Tests/Fixtures/meeting-eval-v1` 另提供固定的公开真人会议片段，供质量与延迟回归。
 
-可选实机集成检查自动识别 `/Applications/TalkFloat.app` 或 `~/Applications/TalkFloat.app` 的唯一安装，也可用 `--app PATH` 明确指定。退出当前实例，本地模式先准备语言模型；豆包模式配置自己的凭据，然后执行：
+可选实机集成检查自动识别 `/Applications/TalkFloat.app` 或 `~/Applications/TalkFloat.app` 的唯一安装，也可用 `--app PATH` 明确指定。退出当前实例，先准备语言模型，然后执行：
 
 ```sh
 python3 scripts/run-native-test.py docs/local-integration --engine local
@@ -67,7 +72,7 @@ python3 scripts/analyze-engine-test.py docs/local-integration
 python3 scripts/check-meeting-archive.py docs/local-integration
 ```
 
-使用一个全新的输出目录，防止上轮 marker/status 被复用。此测试自动播放合成英语，经真实系统采音和所选引擎验证暂停、恢复、隐藏字幕、窄窗、存档、停止与取消；`--engine doubao` 会消耗少量 API 额度；`--engine local` 无 API 调用。默认关闭麦克风，显式加 `--with-microphone` 才收听现场。退出测试后恢复原音源、麦克风开关和字幕位置尺寸。
+使用一个全新的输出目录，防止上轮 marker/status 被复用。此测试自动播放合成英语，经真实系统采音和所选引擎验证暂停、恢复、隐藏字幕、窄窗、存档、停止与取消。默认关闭麦克风，显式加 `--with-microphone` 才收听现场。退出测试后恢复原音源、麦克风开关和字幕位置尺寸。
 
 `--chrome` 只切换采音目标，不自动播放浏览器；使用该模式需自行安排测试页和两个播放结束 marker。诊断输出包含字幕文字，只保存在本机，不上传仓库。启动参数中的 `--self-test`、`--meeting-test` 与 `--ui-review` 用于测试，普通启动不会主动采音。
 
@@ -86,7 +91,7 @@ git diff --cached --stat
 
 ## 引擎对照
 
-`--meeting-test OUTPUT --engine local|cohere-nano|doubao --with-microphone` 等待 OUTPUT/start，再开始真实采音；OUTPUT/finish 结束并存档。默认 Chrome，`--system-test` 改为所有系统声音。`--no-cloud-preview` 仅用于测量豆包原生返回，普通豆包模式仍保留本地快速预览。测试结束恢复原音源、模式和麦克风偏好。
+`--meeting-test OUTPUT --engine local|cohere-nano --with-microphone` 等待 OUTPUT/start，再开始真实采音；OUTPUT/finish 结束并存档。默认 Chrome，`--system-test` 改为所有系统声音。测试结束恢复原音源、模式和麦克风偏好。
 
 `analyze-engine-test.py OUTPUT` 分引擎、分音源计算模型时间轴至文字可用的耗时，不能当作人工标注声学延迟或屏幕显示延迟。两个引擎断句不同，汇总不能直接当成相同句子的速度差；应补充同文匹配样本。`check-meeting-archive.py OUTPUT [REFERENCE]` 对账定稿事件与测试目录的 `archive.plist` 快照、用户 Markdown（兼容历史 JSON 测试输出），参考文稿用于定位差异，不生成未经验证的准确率。
 
@@ -140,7 +145,7 @@ Chrome 测试先确认标签页实际有声：自动化工具可能将测试标�
 
 ## 首次设置与更新验证（1.0.0）
 
-日常菜单与独立设置/首次设置使用同一 SessionModel。首次试播不保存文字，不开启麦克风。本地模式不收取 API 费用，豆包模式使用用户凭据并按用量计费。静音不是权限拒绝；先播放有声内容，再核对真实采音帧与字幕。
+日常菜单与独立设置/首次设置使用同一 SessionModel。首次试播不保存文字，不开启麦克风。静音不是权限拒绝；先播放有声内容，再核对真实采音帧与字幕。
 
 SwiftPM 固定 Sparkle 2.10.1，提交 Package.resolved。构建脚本嵌入完整 Framework，按叶子到外层签名各 helper/XPC。Developer ID 版本启用 Hardened Runtime 与时间戳；本机 ad-hoc 构建仅供开发，不作为正式发布。
 

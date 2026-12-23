@@ -36,6 +36,8 @@ public final class CoreAudioTap: @unchecked Sendable {
     private var timer: DispatchSourceTimer?
     private var resampler: TapResampler?
     private var pending = Data()
+    // Bytes captured before `pending`, including any which were lost.
+    private var position = 0
     private var lastLevel = 0.0
     private var formatListener: AudioObjectPropertyListenerBlock?
     private var processListener: AudioObjectPropertyListenerBlock?
@@ -44,7 +46,7 @@ public final class CoreAudioTap: @unchecked Sendable {
     private var description: CATapDescription?
 
     public init() {
-        let pair = AsyncThrowingStream<AudioPacket, Error>.makeStream(bufferingPolicy: .bufferingOldest(4))
+        let pair = AsyncThrowingStream<AudioPacket, Error>.makeStream(bufferingPolicy: .bufferingNewest(AudioPacket.buffered))
         frames = pair.stream; continuation = pair.continuation
     }
     private var isStopped: Bool { lock.withLock { stopped } }
@@ -98,7 +100,6 @@ public final class CoreAudioTap: @unchecked Sendable {
     }
     /// A shared player's bundle ID would widen the tap to every WebKit app, so
     /// those processes are selected one by one and never by name.
-    @available(macOS 26, *)
     private func applyIdentity(_ desc: CATapDescription, processes: [AudioObjectID]) {
         let names = processes.map(Self.bundleID)
         desc.bundleIDs = Array(Set([source.id] + names.filter { !Self.isSharedPlayer($0) }))
@@ -158,17 +159,12 @@ public final class CoreAudioTap: @unchecked Sendable {
         let ids = Self.processIDs()
         let own = ids.filter { Self.processPID($0) == getpid() }
         let selected = ids.filter { source.matches(Self.ownerID($0)) }
-        if source.id != "system", selected.isEmpty {
-            if #unavailable(macOS 26) { throw SayError.message("请先在 \(source.name) 播放声音，再开始翻译。") }
-        }
         let desc = source.id == "system" ? CATapDescription(monoGlobalTapButExcludeProcesses: own) : CATapDescription(monoMixdownOfProcesses: selected)
         desc.name = "TalkFloat System Audio"; desc.uuid = UUID(); desc.isPrivate = true; desc.muteBehavior = .unmuted
-        if #available(macOS 26, *) {
-            if source.id == "system" {
-                desc.bundleIDs = [Bundle.main.bundleIdentifier ?? "app.saylori.mac"]
-                desc.isProcessRestoreEnabled = true
-            } else { applyIdentity(desc, processes: selected) }
-        }
+        if source.id == "system" {
+            desc.bundleIDs = [Bundle.main.bundleIdentifier ?? "app.saylori.mac"]
+            desc.isProcessRestoreEnabled = true
+        } else { applyIdentity(desc, processes: selected) }
         description = desc; selectedProcesses = Set(selected)
         Self.log.info("Creating private process tap")
         try Self.check(AudioHardwareCreateProcessTap(desc, &tap), "创建音源")
@@ -178,8 +174,7 @@ public final class CoreAudioTap: @unchecked Sendable {
         var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
         try Self.check(AudioObjectGetPropertyData(tap, &a, 0, nil, &size, &asbd), "读取音频格式")
         resampler = try TapResampler(format: asbd)
-        // Keep this address stable for the callback's entire lifetime. The
-        // consumer still enforces a 320 ms backlog at the current sample rate.
+        // Keep this address stable for the callback's entire lifetime.
         guard let ring = say_ring_create(TapResampler.ringCapacity, 1, 0) else {
             throw SayError.message("无法准备系统音频缓冲区。")
         }
@@ -231,6 +226,7 @@ public final class CoreAudioTap: @unchecked Sendable {
             guard updated !== resampler else { return }
             self.resampler = updated
             deliverPending()
+            position += resampler.takeMissing() * 2
             Self.log.info("Updated system audio resampling after route change")
         } catch { finish(error: error) }
     }
@@ -240,7 +236,7 @@ public final class CoreAudioTap: @unchecked Sendable {
         let ids = Set(Self.processIDs().filter { source.matches(Self.ownerID($0)) })
         guard ids != selectedProcesses else { return }
         description.processes = Array(ids)
-        if #available(macOS 26, *) { applyIdentity(description, processes: Array(ids)) }
+        applyIdentity(description, processes: Array(ids))
         var value = Unmanaged.passUnretained(description).toOpaque()
         var a = Self.address(kAudioTapPropertyDescription)
         let status = withExtendedLifetime(description) {
@@ -264,17 +260,19 @@ public final class CoreAudioTap: @unchecked Sendable {
             onLevel?(min(1, peak))
         }
         deliverPending()
+        position += resampler.takeMissing() * 2
     }
 
     private func deliverPending() {
         let now = ProcessInfo.processInfo.systemUptime
         while pending.count >= 2_560 {
             let queuedAt = now - Double(pending.count) / 32_000
-            let packet = AudioPacket(data: Data(pending.prefix(2_560)), queuedAt: queuedAt)
+            let packet = AudioPacket(data: Data(pending.prefix(2_560)), queuedAt: queuedAt, position: position)
             pending.removeFirst(2_560)
-            if case .dropped = continuation.yield(packet) {
-                finish(error: SayError.message("音频处理跟不上实时声音，已停止收听并保留文字。请稍后重新开始。")); return
-            }
+            position += 2_560
+            // A full stream gives up its oldest packet. AudioRelay sees the jump
+            // in position and decides whether the meeting can go on.
+            continuation.yield(packet)
         }
     }
 
@@ -287,7 +285,7 @@ public final class CoreAudioTap: @unchecked Sendable {
             timer?.cancel(); timer = nil
             if error == nil {
                 drain(flushing: true)
-                if !pending.isEmpty { continuation.yield(AudioPacket(data: pending, queuedAt: ProcessInfo.processInfo.systemUptime - Double(pending.count) / 32_000)) }
+                if !pending.isEmpty { continuation.yield(AudioPacket(data: pending, queuedAt: ProcessInfo.processInfo.systemUptime - Double(pending.count) / 32_000, position: position)) }
             }
             pending.removeAll(); continuation.finish(); teardown()
         }
@@ -321,9 +319,12 @@ public final class CoreAudioTap: @unchecked Sendable {
 /// Receives mono Float32 from the C ring and appends 16 kHz mono Int16.
 final class TapResampler {
     private static let rates = 8_000.0...192_000.0
-    private static let backlog = 0.32
-    static let ringCapacity = Int(rates.upperBound * backlog)
+    // One read. A longer backlog takes several.
+    private static let chunk = 0.32
+    // One second at the highest rate, four at the usual 48 kHz.
+    static let ringCapacity = Int(rates.upperBound)
     let input: AVAudioPCMBuffer
+    private var missing = 0.0
     private let output: AVAudioPCMBuffer
     private let converter: AVAudioConverter
     private var hasInput = false
@@ -341,9 +342,7 @@ final class TapResampler {
     init(format: AudioStreamBasicDescription) throws {
         try Self.validate(format)
         let rate = format.mSampleRate
-        // The extra frame lets a read detect excessive backlog even when the
-        // ring can hold more than 320 ms on a lower-rate device.
-        let capacity = AVAudioFrameCount(rate * Self.backlog) + 1
+        let capacity = AVAudioFrameCount(rate * Self.chunk) + 1
         guard let source = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1),
               let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true),
               let converter = AVAudioConverter(from: source, to: target),
@@ -365,11 +364,24 @@ final class TapResampler {
         return try TapResampler(format: format)
     }
 
+    /// 16 kHz samples lost right after the audio which was drained last.
+    func takeMissing() -> Int {
+        let whole = Int(missing)
+        missing -= Double(whole)
+        return whole
+    }
+
     func drain(_ ring: OpaquePointer, into pending: inout Data, finishing: Bool = false) throws {
-        let count = say_ring_read(ring, input.floatChannelData![0], Int(input.frameCapacity))
-        guard say_ring_overflow(ring) == 0, count < Int(input.frameCapacity) else {
-            throw SayError.message("系统音频处理已落后，已停止收听并保留文字。请重新开始。")
+        while true {
+            let count = say_ring_read(ring, input.floatChannelData![0], Int(input.frameCapacity))
+            let empty = count < Int(input.frameCapacity)
+            try convert(count, into: &pending, finishing: finishing && empty)
+            if empty { break }
         }
+        missing += Double(say_ring_take_lost(ring)) * 16_000 / input.format.sampleRate
+    }
+
+    private func convert(_ count: Int, into pending: inout Data, finishing: Bool) throws {
         input.frameLength = AVAudioFrameCount(count)
         guard count > 0 || (finishing && hasInput) else { return }
         hasInput = !finishing

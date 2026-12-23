@@ -160,13 +160,13 @@ class MeetingEvalTests(unittest.TestCase):
         self.assertEqual(timing["first_chinese_seconds"], 2)
         self.assertEqual(timing["last_final_after_clip_end_seconds"], 1)
 
-    def test_cloud_deltas_reset_per_turn(self):
+    def test_first_chinese_skips_short_and_other_channel_text(self):
         out = self.run_fixture(); folder = out / "case-0"
-        events = [dict(kind="event", origin="system", type=t, text=text, time=clock)
-                  for t, text, clock in [(653, "", 100), (654, "你好", 101), (653, "", 102),
-                                         (654, "世界", 103), (654, "和平", 104), (655, "世界和平", 105)]]
+        events = [dict(kind="caption-update", origin=origin, text=text, time=clock, translationFinal=False)
+                  for origin, text, clock in [("system", "", 100), ("microphone", "我有一个问题", 101),
+                                              ("system", "你好", 102), ("system", "你好世界和平", 103)]]
         (folder / "events.ndjson").write_text("\n".join(json.dumps(e) for e in events))
-        self.assertEqual(ev.timings(folder)["first_chinese_seconds"], 4)
+        self.assertEqual(ev.timings(folder)["first_chinese_seconds"], 3)
 
     def test_comparison_requires_complete_reviews(self):
         left, right = self.run_fixture(), self.run_fixture("candidate")

@@ -18,7 +18,7 @@ import SayloriCore
     private var finishing:Task<Void,Never>?
     var onUpdate:((TranslationUpdate)->Void)?
     var onReady:(()->Void)?
-    var onFailure:((String)->Void)?
+    var onFailure:((Error)->Void)?
     var onSent:((AudioSendStats)->Void)?
     var onGate:((NearSpeechGate.Observation)->Void)?
     var onAudio:(@Sendable (Data,AudioSendStats)->Void)?
@@ -28,7 +28,7 @@ import SayloriCore
         self.audio = audio
         self.processAudio = processAudio
     }
-    func start(_ credentials:Credentials){
+    func start(){
         guard !ended, connection == nil else { return }
         connection=Task{[self] in
             do{
@@ -63,7 +63,7 @@ import SayloriCore
                         if let stats=try await relay.forward(cleaned){audioObserver?(cleaned.data,stats);reports.publish(.sent(stats))}
                     }
                 }
-                try await service.start(credentials)
+                try await service.start()
                 guard !ended else { return }
                 TestDiagnostics.record("connection-ready",["session":service.sessionID,"origin":"microphone"])
                 await relay.enable()
@@ -94,7 +94,7 @@ import SayloriCore
             releaseResources()
         }
         finishing = task
-        onFailure?(error.localizedDescription)
+        onFailure?(error)
         await task.value
     }
 
@@ -128,7 +128,7 @@ import SayloriCore
             let aborted = await deadline.value
             let complete = aborted ? false : await service.finish()
             await receiver?.value
-            if !complete { onFailure?("麦克风声音最后一句可能尚未定稿，已收到内容已保留。") }
+            if !complete { onFailure?(SayError.message("麦克风声音最后一句可能尚未定稿，已收到内容已保留。")) }
         }
         finishing = task
         await task.value

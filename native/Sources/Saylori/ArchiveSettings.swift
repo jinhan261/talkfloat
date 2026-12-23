@@ -29,8 +29,8 @@ struct ArchiveSettings:View {
         VStack(alignment:.leading,spacing:20){
             VStack(alignment:.leading,spacing:6){
                 Toggle("隐私模式", isOn: Binding(get: { model.privacy }, set: model.setPrivacy))
-                    .toggleStyle(.switch).controlSize(.small).disabled(!model.canChangeMode || !model.mode.isLocal)
-                Text(model.mode.isLocal ? "开启后仅在本机翻译，不保存文字或恢复副本。此选择持续生效，会议期间不能更改。" : "请先在高级设置切换到本机翻译，再开启隐私模式。")
+                    .toggleStyle(.switch).controlSize(.small).disabled(!model.canChangeMode)
+                Text("开启后不保存文字或恢复副本。此选择持续生效，会议期间不能更改。")
                     .font(.system(size:12)).foregroundStyle(.secondary).lineSpacing(3).fixedSize(horizontal:false,vertical:true)
                 Button("查看会议记录…") { model.onLibrary?() }.disabled(model.shield)
             }

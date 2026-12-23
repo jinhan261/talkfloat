@@ -1,7 +1,7 @@
 import Foundation
 import SpeexDSP
 
-/// Explicit playback-reference AEC, shared by local ASR and cloud microphone ASR.
+/// Explicit playback-reference AEC, applied before recognition.
 /// Runs on the sender worker; no disk recording; the sender supplies a bounded 160 ms lookahead.
 public final class ReferenceEchoCanceller:@unchecked Sendable {
     private let lock=NSLock()
@@ -67,7 +67,7 @@ public final class ReferenceEchoCanceller:@unchecked Sendable {
         missingReference=Double(missing)/Double(max(1,input.count))
         linearReduction=10*log10(max(1,before)/max(1,linearEnergy))
         reduction=10*log10(max(1,before)/max(1,after))
-        return AudioPacket(data:result.withUnsafeBytes{Data($0)},queuedAt:packet.queuedAt)
+        return AudioPacket(data:result.withUnsafeBytes{Data($0)},queuedAt:packet.queuedAt,position:packet.position)
     }}
     private func probeAlignment(_ input:[Int16],start:Double) {
         guard input.count>=1280,let origin=referenceStart else{return}

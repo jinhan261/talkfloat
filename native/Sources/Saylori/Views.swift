@@ -81,10 +81,6 @@ struct PanelView: View {
                     .disabled(model.setupInProgress || model.updateInstallationInProgress)
             }.modifier(CardSurface())
 
-            if model.mode == .doubao {
-                Label("云端翻译会上传所选声音，按用量计费。", systemImage: "cloud")
-                    .font(.system(size: 11.5)).foregroundStyle(.secondary)
-            }
             if model.phase == .paused && !model.pauseNote.isEmpty {
                 Label(model.pauseNote, systemImage: "moon.zzz")
                     .font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -93,7 +89,10 @@ struct PanelView: View {
                 if model.phase == .failed || !model.active { RecoveryNotice(model: model, text: model.notice) }
                 else { Text(model.notice).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             }
-            if !model.microphoneNotice.isEmpty {
+            if model.microphoneTrouble == .recovering {
+                Text("麦克风中断，正在自动恢复。会议声音仍在翻译。")
+                    .font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else if !model.microphoneNotice.isEmpty {
                 RecoveryNotice(model: model, text: model.microphoneNotice, microphone: true)
             }
             if !model.archiveError.isEmpty { RecoveryNotice(model: model, text: model.archiveError) }
@@ -127,11 +126,11 @@ struct PanelView: View {
                 if !session { Button("关闭共享保护") { model.setShield(false) }.buttonStyle(.link) }
             }
             HStack {
-                Label(model.offRecord ? (model.mode.isLocal ? "本机处理 · 不保存文字" : "试播不保存文字") : model.mode.isLocal ? "本机处理 · 只保存文字" : "仅保存文字到本机",
+                Label(model.offRecord ? "本机处理 · 不保存文字" : "本机处理 · 只保存文字",
                       systemImage: model.offRecord ? "lock.fill" : "doc.text")
                     .foregroundStyle(.secondary)
                 Spacer()
-                if !session && model.mode.isLocal {
+                if !session {
                     Toggle("隐私模式", isOn: Binding(get: { model.privacy }, set: model.setPrivacy))
                         .toggleStyle(.switch).controlSize(.mini).disabled(!model.canChangeMode)
                         .help("在本机翻译，不保存文字。此选择会一直保留到你关闭它。")
@@ -161,7 +160,7 @@ struct PanelView: View {
                     Text("结束翻译").frame(maxWidth: .infinity)
                 }.buttonStyle(PanelActionStyle())
             }.disabled(model.setupInProgress)
-        } else if model.busy || !model.checkedModels && model.mode.isLocal {
+        } else if model.busy || !model.checkedModels {
             HStack {
                 ProgressView().controlSize(.small)
                 Text(model.phase == .stopping ? "正在完成最后一句…" : model.recovering ? "正在恢复翻译…" : "正在准备声音与字幕…")
@@ -190,8 +189,7 @@ struct PanelView: View {
     }
 
     private var startTitle: String {
-        if model.mode.isLocal && !model.localModelsReady { return "准备语言资源" }
-        if !model.canStart { return "连接云端服务" }
+        if !model.localModelsReady { return "准备语言资源" }
         return model.phase == .failed ? "重新开始翻译" : "开始会议翻译"
     }
 
@@ -240,16 +238,21 @@ struct RecoveryNotice: View {
     @State private var expanded = false
     @State private var recoveryFolder: URL?
     private var advice: RecoveryAdvice { .forMessage(text) }
+    // The meeting is still open, so there is nothing to start again.
+    private var paused: Bool { model.phase == .paused }
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             Label(microphone ? "麦克风暂不可用" : advice.title, systemImage: "exclamationmark.circle").font(.system(size: 12, weight: .medium))
-            Text(microphone ? "检查输入设备和麦克风权限，再重新打开麦克风。" : advice.detail)
+            Text(microphone ? "检查输入设备和麦克风权限，再重新打开麦克风。" : paused ? advice.detail.replacingOccurrences(of: "重新开始", with: "继续") : advice.detail)
                 .font(.system(size: 11.5)).foregroundStyle(.secondary).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
             HStack {
-                if microphone { Button("麦克风权限") { PermissionLinks.microphone() } }
+                if microphone {
+                    if model.microphoneTrouble == .lost { Button("重新打开") { model.setMicrophone(true) } }
+                    Button("麦克风权限") { PermissionLinks.microphone() }
+                }
                 else {
                     switch advice.action {
-                    case .setup: Button("检查声音和语言") { model.onSetup?() }.disabled(model.active || model.hasMeeting)
+                    case .setup: if !paused { Button("检查声音和语言") { model.onSetup?() }.disabled(model.active || model.hasMeeting) }
                     case .connection: Button(text.contains("Cohere") ? "高级设置" : "检查连接") { model.openSettings(section: .connection) }
                     case .archive:
                         Button("存储位置") { model.openSettings(section: .archive) }

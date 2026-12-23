@@ -47,6 +47,7 @@ class CohereModeTests(unittest.TestCase):
                 stream = self.worker.Utterance(key, model)
                 stream.audio = bytearray(32000)
                 stream.offset = stream.speech = 32000
+                stream.loudest = 1e6
                 stream.decode(False)
                 stream.finish()
         return [(call.args[0], call.args[1], call.kwargs["text"]) for call in self.worker.emit.call_args_list]
@@ -111,6 +112,7 @@ class CohereModeTests(unittest.TestCase):
                 stream.audio = bytearray(32000)
                 stream.offset += 32000
                 stream.speech = 32000
+                stream.loudest = 1e6
                 if index == 0:
                     stream.decode(False)
                 stream.finish()
@@ -135,6 +137,152 @@ class CohereModeTests(unittest.TestCase):
             self.assertEqual(False in calls, previews)
             stream.finish()
             self.assertIn(True, calls)
+
+    def endpoint_fixture(self, levels, origin=None):
+        class Frame:
+            def __init__(self, samples): self.samples = samples
+            def __len__(self): return len(self.samples) // 2
+            def astype(self, _): return self
+        np = SimpleNamespace(frombuffer=lambda p, **kw: Frame(p),
+                             dot=lambda a, b: int.from_bytes(a.samples[:2], "little") ** 2 * len(a),
+                             float32=float)
+        stream = self.worker.Utterance("system", Mock(), origin)
+        finals = []
+        stream.decode = lambda final: finals.append((stream.offset, bytes(stream.audio))) if final else None
+        raw = b"".join(level.to_bytes(2, "little") * 320 for level in levels)
+        with patch.dict(sys.modules, {"numpy": np}):
+            for pos in range(0, len(raw), 2560):
+                stream.feed(raw[pos:pos + 2560])
+            stream.finish()
+        self.assertEqual(stream.offset, len(raw))
+        return raw, finals
+
+    def test_room_tone_separates_phrases_without_losing_quiet_speech(self):
+        _, finals = self.endpoint_fixture([2100] * 150 + [160] * 35 + [2000] * 60)
+        self.assertEqual(len(finals), 2)
+        raw, finals = self.endpoint_fixture([135] * 300)
+        self.assertEqual(finals, [(len(raw), raw)])
+        raw, finals = self.endpoint_fixture([0] * 200 + [135] * 30)
+        self.assertEqual(finals, [(len(raw), raw[-42 * 640:])])
+
+    def test_continuous_speech_splits_on_a_dip_and_preserves_every_sample(self):
+        raw, finals = self.endpoint_fixture([2000] * 855 + [400] * 4 + [2000] * 120)
+        self.assertEqual([end for end, _ in finals], [857 * 640, len(raw)])
+        self.assertEqual(b"".join(data for _, data in finals), raw)
+        raw, finals = self.endpoint_fixture([2000] * 1840)
+        self.assertEqual([end for end, _ in finals], [900 * 640, 1800 * 640, len(raw)])
+        self.assertEqual(b"".join(data for _, data in finals), raw)
+
+    def test_very_quiet_meeting_sound_is_heard_but_steady_noise_is_not(self):
+        # About 2 % of a normal level, with the short gaps of real speech.
+        speech = ([0] * 3 + [40] * 12) * 8
+        raw, finals = self.endpoint_fixture([0] * 100 + speech + [0] * 40, "system")
+        self.assertEqual(len(finals), 1)
+        self.assertGreaterEqual(len(finals[0][1]), len(speech) * 640)
+        # Loudspeaker residue in the microphone keeps the fixed floor.
+        self.assertEqual(self.endpoint_fixture([0] * 100 + speech, "microphone")[1], [])
+        self.assertEqual(self.endpoint_fixture([0] * 100 + speech)[1], [])
+        # A hum from the start is never speech. One that begins suddenly stops
+        # counting as soon as the window holds nothing quieter.
+        self.assertEqual(self.endpoint_fixture([90] * 500, "system")[1], [])
+        _, finals = self.endpoint_fixture([0] * 100 + [90] * 1000, "system")
+        self.assertEqual(len(finals), 1)
+        self.assertLess(len(finals[0][1]) // 640, 150)
+
+    def test_adaptive_floor_never_hears_less_than_before(self):
+        levels = [2100] * 150 + [160] * 35 + [2000] * 60 + [0] * 60 + [135] * 90
+        fixed, adaptive = (self.endpoint_fixture(levels, origin)[1] for origin in (None, "system"))
+        self.assertEqual(fixed, adaptive)
+        self.assertEqual(self.endpoint_fixture([135] * 300, "system")[1], self.endpoint_fixture([135] * 300)[1])
+
+    def test_faint_noise_shows_no_lone_word_before_its_end(self):
+        model = Mock()
+        stream = self.worker.Utterance("system", model, "system")
+        self.worker.emit = Mock()
+        with patch.dict(sys.modules, {"numpy": self.np, "mlx": SimpleNamespace(core=self.mx), "mlx.core": self.mx}):
+            for loudest, final, text in [(80 ** 2, False, "Yeah."), (80 ** 2, False, "Yeah, we can hear"), (80 ** 2, False, "好的我们开始"),
+                                         (120 ** 2, False, "Yeah."), (80 ** 2, True, "Yes.")]:
+                stream.audio = bytearray(32000)
+                stream.offset += 32000
+                stream.loudest = loudest
+                model.generate.return_value = SimpleNamespace(text=text, segments=None)
+                stream.decode(final)
+        self.assertEqual([(c.args[1], c.kwargs["text"]) for c in self.worker.emit.call_args_list],
+                         [("preview", "Yeah, we can hear"), ("preview", "好的我们开始"), ("preview", "Yeah."), ("final", "Yes.")])
+
+    # MARK: Finished sentences
+
+    def committed(self, results):
+        """Feed prepared (text, seconds per word) results to previews of six seconds of sound."""
+        model = Mock()
+        def generate(samples, word_timestamps, **_):
+            text, pace = results.pop(0)
+            words = [dict(word=" " + w, start=i * pace, end=(i + .5) * pace) for i, w in enumerate(text.split())]
+            self.timed.append(word_timestamps)
+            return SimpleNamespace(text=text, segments=[dict(words=words)] if word_timestamps else None)
+        model.generate.side_effect = generate
+        self.timed = []
+        self.worker.emit = Mock()
+        stream = self.worker.Utterance("system", model, "system")
+        stream.audio = bytearray(6 * 32000)
+        stream.offset = 10 * 32000
+        stream.speech = 6 * 32000
+        with patch.dict(sys.modules, {"numpy": self.np, "mlx": SimpleNamespace(core=self.mx), "mlx.core": self.mx}):
+            while results:
+                stream.decode(False)
+        return stream, [(c.args[1], c.kwargs["text"], c.kwargs["start"], c.kwargs["end"])
+                        for c in self.worker.emit.call_args_list]
+
+    def test_sentence_is_finished_only_after_two_results_agree(self):
+        first = "Prices rose again. We expect that"
+        second = "Prices rose again. We expect that to change"
+        stream, events = self.committed([(first, .5), (second, .5), (second + " soon", .5)])
+        # The third word ends at 1.25 s and the next one starts at 1.5 s.
+        cut = 4000 + 1375
+        self.assertEqual(events, [
+            ("preview", first, 4000, 10000),
+            ("final", "Prices rose again.", 4000, cut),
+            ("preview", "We expect that to change", cut, 10000),
+            ("preview", second + " soon", cut, 10000),
+        ])
+        self.assertEqual(self.timed, [False, True, False])
+        self.assertEqual(len(stream.audio), (10000 - cut) * 32)
+        self.assertLessEqual(stream.speech, len(stream.audio))
+
+    def test_changed_or_doubtful_sentence_ends_are_left_alone(self):
+        cases = [
+            # The full stop moved, so the recognizer was not sure about it.
+            ("Growth was 2. Point seven percent", "Growth was 2.7 percent. That is what we"),
+            # Titles, initials and abbreviations.
+            ("I spoke with Dr. Smith about it", "I spoke with Dr. Smith about it today"),
+            ("I spoke with J. Smith about it", "I spoke with J. Smith about it today"),
+            ("It moved to the U.S. Market in May", "It moved to the U.S. Market in May too"),
+            # Too little of the next sentence.
+            ("It is done. We expect", "It is done. We expect"),
+            # No word boundaries.
+            ("预算已经确认。下午开会。", "预算已经确认。下午开会。请大家准时"),
+        ]
+        for before, after in cases:
+            _, events = self.committed([(before, .5), (after, .5)])
+            self.assertEqual({event for event, *_ in events}, {"preview"}, after)
+
+    def test_unusable_word_times_fall_back_to_the_pause(self):
+        text = "Prices rose again. We expect that to change"
+        _, events = self.committed([(text, .5), (text + " soon", 5)])  # past the end of the sound
+        self.assertEqual({event for event, *_ in events}, {"preview"})
+        with patch.object(self.worker.Utterance, "commit", side_effect=lambda t, e, s: t) as commit:
+            self.committed([(text, .5), (text + " soon", .5)])
+            commit.assert_called_once()
+
+    def test_worker_passes_the_origin_of_each_stream(self):
+        self.worker.emit = Mock()
+        self.worker.Utterance = Mock(return_value=Mock())
+        model = Mock()
+        self.worker.serve(model, iter([json.dumps(dict(id="a", op="open", origin="system")),
+                                       json.dumps(dict(id="b", op="open", origin="microphone")),
+                                       json.dumps(dict(id="c", op="open"))]))
+        self.assertEqual(self.worker.Utterance.call_args_list,
+                         [call("a", model, "system"), call("b", model, "microphone"), call("c", model, None)])
 
     def test_command_queue_reports_backlog(self):
         commands = self.worker.Commands([])

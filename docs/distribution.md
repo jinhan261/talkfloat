@@ -1,5 +1,15 @@
 # TalkFloat 发布方案与当前差距
 
+## 2026-12-23 源码 1.0.5 移除豆包
+
+用户决定删除豆包云端引擎，同时改进小音量识别、断句、称呼、数字提醒和首句速度。最低系统从 14.2 提高到 26.4，`Info.plist` 与更新源生成脚本已同步，更早系统上的已安装用户不会收到 1.0.5。版本号未变，仍为 build 53。
+
+同日已备份 1.0.3 build 51，并用相同 Developer ID 签名安装到本机 `/Applications`，启动正常，设置与会议记录未变。保留 ZIP 和匹配的 dSYM。未提交公证、对外发布、推送或更改更新渠道。
+
+## 2026-12-22 源码 1.0.5 build 53
+
+调整会议断句、术语、数字校验、原文核对、长会回声匹配与安全恢复。arm64 主程序已通过关闭调试符号的 Release 编译。仅本地开发，未改动公开下载、更新源或签名配置。Developer ID 打包权限审核超时，未生成该版本的签名安装包，应用程序目录仍保留 1.0.3 build 51。
+
 ## 2026-12-22 源码 1.0.4 build 52
 
 会议自动恢复、自动暂停、Safari 音源、字幕稳定与会议记录改名。只更新了源码和测试，尚未打包、签名、安装或发布。公开更新源仍停在 0.9.0，落后于已发布的 0.9.2，需要用钥匙串中的私钥签名后更新。
@@ -45,15 +55,15 @@
 | --- | --- | --- |
 | 品牌 | 本机 0.9.6 使用「字幕飞艇」彩色 App 图标和单色菜单栏标志，沿用 TalkFloat 名称 | 下次发布时同步安装包与展示素材。域名注册与公开支持页仍待处理 |
 | 签名 | 0.8.7 使用 Developer ID 签名；DMG 已公证并绑定票据，Gatekeeper 接受 | 全新 Mac 与升级验证；开发签名不能冒充正式分发签名 |
-| 平台 | 只打包 arm64；声明最低 macOS 14.2；本地模式代码要求 macOS 26.4+ | 首发明确限定 Apple Silicon；在最低云端系统和本地支持系统分别实测，或收紧支持范围 |
-| 功能 | 本地模型、豆包自带凭据；系统声 / Chrome + 麦克风；双语存档 | 新用户准备模型、拒绝权限、离线、切换输入设备、长会与停止尾句需发布回归 |
+| 平台 | 只打包 arm64；1.0.5 源码最低 macOS 26.4 | 首发明确限定 Apple Silicon；在 26.4 上实测 |
+| 功能 | 仅本地模型；系统声 / Chrome + 麦克风；双语存档 | 新用户准备模型、拒绝权限、离线、切换输入设备、长会与停止尾句需发布回归 |
 | 源码 | 当前公开；应用代码已采用 MIT；SpeexDSP 保留 BSD 许可，两者随 App 附带 | 已补许可证、隐私、贡献和安全说明；公开前审计全部 Git 历史与可发布素材 |
-| Sandbox | 当前 entitlements 只有 audio-input，没有 app-sandbox | 商店分支启用 Sandbox、出站网络及必要设备/文件权限；实测两路采音、模型下载、钥匙串与导出 |
-| 隐私 | 模式说明、采音状态、无录音落盘；本地保存中英文本；豆包模式上传所选音频 | 首次云端使用明确说明接收方并征得同意；提供隐私政策、记录删除/保留设置和商店隐私填写 |
-| 身份与升级 | 沿用 app.saylori.mac 和钥匙串 service；0.8.7 默认记录位于 TalkFloat/Recordings | 权限身份稳定；不自动导入旧 Saylori 资料，已选自定义目录不变 |
+| Sandbox | 当前 entitlements 只有 audio-input，没有 app-sandbox | 商店分支启用 Sandbox、出站网络及必要设备/文件权限；实测两路采音、模型下载与导出 |
+| 隐私 | 模式说明、采音状态、无录音落盘；本地保存中英文本；1.0.5 源码不上传音频或文字 | 提供隐私政策、记录删除/保留设置和商店隐私填写 |
+| 身份与升级 | 沿用 app.saylori.mac；0.8.7 默认记录位于 TalkFloat/Recordings | 权限身份稳定；不自动导入旧 Saylori 资料，已选自定义目录不变 |
 | 更新 | 0.9.0 集成 Sparkle 2.10.1，签名更新包与会话保护；自动检查默认关闭 | 0.8.x 先手动升级一次；更新 feed 与发布附件必须匹配，商店版不使用此渠道 |
 | DMG | 0.8.7 已公证，包含 App + Applications 链接 + 安装说明；DMG 和 SHA256 为公开预览 Release 附件 | 更多全新 Mac 验收；开发包继续标注 development |
-| 质量边界 | 音量门限不是声纹识别；本地与豆包不承诺相同质量；已知仍可能误收附近人声 | 对外准确写支持范围，不宣传“只识别本人”“零漏译”或未经验证的延迟数字 |
+| 质量边界 | 音量门限不是声纹识别；已知仍可能误收附近人声 | 对外准确写支持范围，不宣传“只识别本人”“零漏译”或未经验证的延迟数字 |
 
 ## 路线一：直接下载与 Homebrew
 
@@ -108,25 +118,25 @@ brew upgrade --cask talkfloat
 
 用户于 2026-11-03 明确选择 MIT，已添加 LICENSE 并保留 SpeexDSP BSD 许可证。此决定适用于项目应用代码；Apple 的模型资源不随仓库分发。仓库公开是另一步，本次准备不会将开发签名 ZIP 宣称为正式公证成品。
 
-公开前审计当前文件与整个提交历史：密钥、App ID/个人配置、真实会议文字、诊断截图、证书及测试视频均不能直接随仓库发布。本机的检查器只做常见格式检查，不能替代历史审计。系统语言模型不作为项目附件打包，继续由用户通过 Apple 的模型准备流程下载；豆包费用由用户自己的账号承担，不内置开发者 Token。
+公开前审计当前文件与整个提交历史：密钥、App ID/个人配置、真实会议文字、诊断截图、证书及测试视频均不能直接随仓库发布。本机的检查器只做常见格式检查，不能替代历史审计。系统语言模型不作为项目附件打包，继续由用户通过 Apple 的模型准备流程下载。
 
 ## 路线二：Mac App Store
 
 流程为：注册 App ID / App Store Connect 记录，建立 Xcode 可归档的 macOS App 目标，配置商店签名与 Sandbox，上传构建，经 TestFlight 测试后补齐资料并提交审核。Swift Package 的核心代码可以继续复用；当前手工组装的开发签名 ZIP 不能直接当成商店提交包。[提交 App](https://developer.apple.com/help/app-store-connect/manage-submissions-to-app-review/submit-an-app)，[TestFlight](https://developer.apple.com/help/app-store-connect/test-a-beta-version/testflight-overview/)。
 
-当前最大技术差距是 Sandbox，而不是改名。开启后应逐个验证 Core Audio Process Tap 系统声、Chrome 筛选、麦克风、系统语音处理、Apple 模型、钥匙串和归档路径；导出到用户选择的位置使用合适的系统文件面板和授权。不能假定增加一个 entitlement 就全部正常。[Mac App Store 规则 2.4.5](https://developer.apple.com/app-store/review/guidelines/#hardware-compatibility)
+当前最大技术差距是 Sandbox，而不是改名。开启后应逐个验证 Core Audio Process Tap 系统声、Chrome 筛选、麦克风、系统语音处理、Apple 模型和归档路径；导出到用户选择的位置使用合适的系统文件面板和授权。不能假定增加一个 entitlement 就全部正常。[Mac App Store 规则 2.4.5](https://developer.apple.com/app-store/review/guidelines/#hardware-compatibility)
 
-商店材料包括图标、截图、说明、支持 URL、隐私政策 URL、年龄分级、出口合规回答、审核说明及可完整测试的方式。针对本工具，应解释为何需要系统音频权限、两路声音的区别、何时发送豆包、哪些记录保存在本机。采音状态应持续可见。[审核规则 2.5.14 与 5.1](https://developer.apple.com/app-store/review/guidelines/)
+商店材料包括图标、截图、说明、支持 URL、隐私政策 URL、年龄分级、出口合规回答、审核说明及可完整测试的方式。针对本工具，应解释为何需要系统音频权限、两路声音的区别、哪些记录保存在本机。采音状态应持续可见。[审核规则 2.5.14 与 5.1](https://developer.apple.com/app-store/review/guidelines/)
 
-隐私标签按实际数据处理及第三方的保留行为填写：本地处理与云端服务分别评估，不能只凭“我们不保存录音”就填写不收集任何数据。Required Reason API / PrivacyInfo.xcprivacy 按当前目标平台、SDK 和上传校验核实；Apple 当前该文的列举平台不含原生 macOS，不机械套用 iOS 的强制要求。[App Privacy Details](https://developer.apple.com/app-store/app-privacy-details/)，[Required Reason API](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api)
+隐私标签按实际数据处理填写，不能只凭“我们不保存录音”就填写不收集任何数据。Required Reason API / PrivacyInfo.xcprivacy 按当前目标平台、SDK 和上传校验核实；Apple 当前该文的列举平台不含原生 macOS，不机械套用 iOS 的强制要求。[App Privacy Details](https://developer.apple.com/app-store/app-privacy-details/)，[Required Reason API](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api)
 
-如果将来销售云端额度或订阅，需要单独设计计费与审核方案；用户自己填写第三方 API Key 不应被当作保证绕开商店支付规则的办法。我的建议是先把本地模型体验做完整，再决定商店版是否开放云端购买。没有必要为了上架先加入账号系统。
+如果将来收费或提供订阅，需要单独设计计费与审核方案。没有必要为了上架先加入账号系统。
 
 ## 发布门槛与后续决定
 
 正式证书、公证、MIT 和隐私说明已完成。公开下载及 Issues 支持入口已提供；接下来补齐更多全新 Mac 安装和升级回归，然后做 Homebrew。App Store 另开 Sandbox 与归档适配任务，不与第一批直发试用捆绑。
 
-用户已确定：TalkFloat 品牌；Apple 本地模型＋可选豆包；菜单栏形态；计划开源并采用 MIT。2026-11-03 用户在公开确认中选择“先保留私有”：当前仓库保持 private，MIT 与安装准备保留，不自动切换公开。仅用户后续明确要求时重新讨论公开时点。尚未确定：是否在商店收费、公开发布地区。本文已与 README、开发文档、现有产品规格和品牌规格同步；这些选择变化时再调整发布路线。
+用户已确定：TalkFloat 品牌；Apple 本地模型＋可选豆包（2026-12-23 已改为仅本机）；菜单栏形态；计划开源并采用 MIT。2026-11-03 用户在公开确认中选择“先保留私有”：当前仓库保持 private，MIT 与安装准备保留，不自动切换公开。仅用户后续明确要求时重新讨论公开时点。尚未确定：是否在商店收费、公开发布地区。本文已与 README、开发文档、现有产品规格和品牌规格同步；这些选择变化时再调整发布路线。
 
 ## 2026-11-05：预览版与展示资料
 

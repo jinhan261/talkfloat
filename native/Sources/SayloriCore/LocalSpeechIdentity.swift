@@ -8,10 +8,12 @@ public struct LocalSpeechIdentity:Sendable {
     private var finals:[Range]=[]
     public init(){}
     public mutating func identify(start:Int,end:Int,final:Bool)->UUID {
-        if final,let old=finals.last(where:{$0.start==start && $0.end==end}){return old.id}
-        let match=drafts.indices.max {a,b in
+        // Even a delayed partial for a closed range belongs to the same
+        // sentence. CaptionState can then reject it using the original ID.
+        if let old=finals.last(where:{$0.start==start && $0.end==end}){return old.id}
+        let match = drafts.lastIndex { $0.start == start } ?? drafts.indices.max { a, b in
             overlap(drafts[a],start,end)<overlap(drafts[b],start,end)
-        }.flatMap{i in drafts[i].start==start || overlap(drafts[i],start,end)>0 ? i:nil}
+        }.flatMap { i in overlap(drafts[i],start,end)>0 ? i:nil }
         let id=match.map{drafts[$0].id} ?? UUID()
         let range=Range(id:id,start:start,end:end)
         if final {

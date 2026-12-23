@@ -37,6 +37,32 @@ final class AudioCaptureStartTests: XCTestCase {
         do { try await capture.start(source: .system); XCTFail("Stopped capture must not open HAL") }
         catch { XCTAssertTrue(error is CancellationError) }
     }
+
+    func testStoppedMicrophoneCannotRequestAccess() async {
+        let mic = MicrophoneAudio()
+        await mic.stop()
+        do {
+            try await mic.start(requestAccess: {
+                XCTFail("An ended route must not ask for microphone permission")
+                return false
+            })
+            XCTFail("A stopped stream cannot restart")
+        } catch { XCTAssertTrue(error is CancellationError) }
+    }
+
+    func testLatePermissionAfterStopCannotRestartMicrophone() async throws {
+        let mic = MicrophoneAudio()
+        do {
+            try await mic.start(requestAccess: {
+                await mic.stop()
+                return true
+            })
+            XCTFail("The old permission request cannot open an ended microphone")
+        } catch { XCTAssertTrue(error is CancellationError) }
+        var ended = mic.frames.makeAsyncIterator()
+        let next = try await ended.next()
+        XCTAssertNil(next)
+    }
 }
 
 /// Inject directly into the same C ring used by the IOProc, without opening a
@@ -103,14 +129,34 @@ final class TapResamplerTests: XCTestCase {
         XCTAssertEqual(pending.count, 2560)
     }
 
-    func testBacklogLimitFollowsNewDeviceRate() throws {
+    func testBacklogOfSeveralReadsIsKeptAtTheNewDeviceRate() throws {
         let ring = try XCTUnwrap(say_ring_create(TapResampler.ringCapacity, 1, 0))
         defer { say_ring_destroy(ring) }
         var pending = Data()
         let original = try TapResampler(format: format(48_000))
         let updated = try original.follow(format(16_000), ring: ring, into: &pending)
-        write(ring, frames: 5121, value: 0.25)
-        XCTAssertThrowsError(try updated.drain(ring, into: &pending))
-        XCTAssertTrue(pending.isEmpty)
+        // Two seconds, where one read holds 320 ms.
+        for _ in 0..<25 { write(ring, frames: 1280, value: 0.25) }
+        try updated.drain(ring, into: &pending, finishing: true)
+        XCTAssertEqual(pending.count, 25 * 2560)
+        XCTAssertEqual(updated.takeMissing(), 0)
+    }
+
+    func testFullRingKeepsWhatItHasAndReportsTheRestOnce() throws {
+        let ring = try XCTUnwrap(say_ring_create(24_000, 1, 0))
+        defer { say_ring_destroy(ring) }
+        var pending = Data()
+        let resampler = try TapResampler(format: format(48_000))
+        // One second at 48 kHz into a ring which holds half of it.
+        for _ in 0..<50 { write(ring, frames: 960, value: 0.25) }
+        try resampler.drain(ring, into: &pending)
+        XCTAssertEqual(resampler.takeMissing(), 8_000)
+        XCTAssertEqual(pending.count / 2, 8_000, accuracy: 200)
+        XCTAssertEqual(resampler.takeMissing(), 0)
+        // Capture goes on afterwards.
+        let before = pending.count
+        write(ring, frames: 960, value: 0.25)
+        try resampler.drain(ring, into: &pending)
+        XCTAssertGreaterThan(pending.count, before)
     }
 }

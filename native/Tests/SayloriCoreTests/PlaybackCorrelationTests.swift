@@ -21,27 +21,27 @@ final class PlaybackCorrelationTests:XCTestCase {
     func testPunctuationCannotReplaceReadableCaption(){
         var text=CaptionSegment(sessionID:"system",startMS:0);text.source="The meeting is tomorrow.";text.translation="会议在明天。";text.translationFinal=true
         var noise=CaptionSegment(sessionID:"mic",startMS:2000);noise.origin = .microphone;noise.source="...";noise.translation="。"
-        XCTAssertEqual(CaptionPresentation.live(cloud:[text,noise],drafts:[]).map(\.id),[text.id])
+        XCTAssertEqual(CaptionPresentation.live([text,noise]).map(\.id),[text.id])
     }
     func testExactExcerptIgnoresUnrelatedEarlierNegation(){
         XCTAssertTrue(SystemEchoMatcher.sameUtterance("The potential future value of that.", "Not just today, but the potential future value of that is really interesting."))
         XCTAssertFalse(SystemEchoMatcher.sameUtterance("Approve the proposal.", "We will not approve the proposal."))
     }
     func testEchoWithDelayAndGainHasAcousticEvidence(){
-        let gate=PreviewAudioGate()
+        let gate=PlaybackEvidence()
         for i in 0..<60 {
             let t=Double(i)*0.08
             gate.observeSystem(pcm(t,gain:0.7),now:t+0.08)
-            _ = gate.microphonePreview(pcm(t,gain:0.12),now:t+0.25)
+            gate.observeMicrophone(pcm(t,gain:0.12),now:t+0.25)
         }
         XCTAssertGreaterThan(gate.playbackConfidence(start:2,end:4),0.90)
     }
     func testIndependentNearSpeechIsNotClassifiedFromVolumeAlone(){
-        let gate=PreviewAudioGate()
+        let gate=PlaybackEvidence()
         for i in 0..<60 {
             let t=Double(i)*0.08
             gate.observeSystem(pcm(t,gain:0.7),now:t+0.08)
-            _ = gate.microphonePreview(pcm(t,gain:0.12,independent:true),now:t+0.25)
+            gate.observeMicrophone(pcm(t,gain:0.12,independent:true),now:t+0.25)
         }
         XCTAssertLessThan(gate.playbackConfidence(start:2,end:4),0.72)
     }
@@ -89,12 +89,5 @@ final class PlaybackCorrelationTests:XCTestCase {
         XCTAssertFalse(SystemEchoMatcher.sameUtterance(mic,system))
         XCTAssertTrue(SystemEchoMatcher.sameUtterance(mic,system,acousticConfidence:0.93))
         XCTAssertFalse(SystemEchoMatcher.sameUtterance("No, we cannot afford this proposal.",system,acousticConfidence:0.93))
-    }
-    func testPreviewRevisionReplacesOldFragmentWithoutCrossingSources(){
-        var old=CaptionSegment(sessionID:"mic",startMS:0);old.source="Because he thinks";old.previewUpdatedAt=Date(timeIntervalSince1970:1)
-        var updated=CaptionSegment(sessionID:"mic",startMS:500);updated.source="Because he thinks I could build it";updated.previewUpdatedAt=Date(timeIntervalSince1970:2)
-        var system=CaptionSegment(sessionID:"system",startMS:0);system.source="System speech"
-        let values=CaptionPresentation.latestDrafts([old,system,updated])
-        XCTAssertEqual(values.count,2);XCTAssertFalse(values.contains{$0.id==old.id});XCTAssertTrue(values.contains{$0.id==system.id})
     }
 }

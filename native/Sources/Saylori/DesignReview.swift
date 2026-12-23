@@ -3,14 +3,13 @@ import SwiftUI
 import SayloriCore
 
 /// Reproducible native component exports. Never orders a window on screen, starts
-/// audio/network work, reads Keychain, or modifies the user's preferences.
+/// audio/network work, or modifies the user's preferences.
 @MainActor enum DesignReview {
     static func render(to directory:URL) {
         try? FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
         renderLongCaptions(to:directory)
         renderCaptionFocus(to:directory)
         let model=SessionModel(reviewOnly:true)
-        model.access.useForSession(Credentials(apiKey:"design-example-not-a-real-key"))
         model.source = .chrome;model.microphoneEnabled=true
         let choices = MeetingSourceList(
             apps: [.chrome, AudioSource(id: "us.zoom.xos", name: "Zoom"),
@@ -57,8 +56,6 @@ import SayloriCore
             export(PanelView(model:model),name:"\(name)-menu-nano",scheme:scheme,directory:directory)
             export(SettingsView(model:model,setup:SetupCoordinator(model:model),updates:AppUpdater(model:model,enabled:false)).frame(width:620,height:520),name:"\(name)-settings-nano",scheme:scheme,directory:directory)
             export(SetupView(setup:SetupCoordinator(model:model),model:model),name:"\(name)-setup-nano",scheme:scheme,directory:directory)
-            model.mode = .doubao
-            export(PanelView(model:model),name:"\(name)-menu-doubao",scheme:scheme,directory:directory)
             model.selectEngine(.apple)
             export(SourcePicker(model:model).primaryList.padding(.top,8).background(Brand.card),name:"\(name)-sources",scheme:scheme,directory:directory)
             export(SourcePicker(model:model).applicationList(choices).padding(.top,8).background(Brand.card),name:"\(name)-other-sources",scheme:scheme,directory:directory)
@@ -66,13 +63,13 @@ import SayloriCore
             export(SettingsView(model:model,setup:SetupCoordinator(model:model),updates:AppUpdater(model:model,enabled:false)).frame(width:640,height:560),name:"\(name)-settings",scheme:scheme,directory:directory)
             let setup=SetupCoordinator(model:model)
             export(SetupView(setup:setup,model:model),name:"\(name)-setup",scheme:scheme,directory:directory)
-            for section in [SettingsSection.connection, .appearance, .shortcuts, .archive] {
+            model.updateTerms([MeetingGlossary.Entry(english: "Project Atlas", translation: "地图计划"),
+                               MeetingGlossary.Entry(english: "QBR", translation: "季度业务回顾")].compactMap { $0 })
+            for section in [SettingsSection.connection, .appearance, .shortcuts, .archive, .glossary] {
                 model.settingsSection = section
                 export(SettingsView(model:model,setup:setup,updates:AppUpdater(model:model,enabled:false)).frame(width:640,height:560),name:"\(name)-settings-\(section.rawValue)",scheme:scheme,directory:directory)
             }
             model.settingsSection = .general
-            model.access.draft.legacy=true;model.access.draft.appID="1234567890";model.access.draft.accessToken="design-example-not-a-real-token"
-            export(ConnectionSettings(model:model,access:model.access).padding(Brand.inset).frame(width:Brand.width).background(Brand.surface),name:"\(name)-connection",scheme:scheme,directory:directory)
             export(ArchiveSettings(model:model).padding(Brand.inset).frame(width:Brand.width).background(Brand.surface),name:"\(name)-archive",scheme:scheme,directory:directory)
             export(ArchiveLocationRow(directory:URL(fileURLWithPath:"/Volumes/Shared/International projects/2026/Research and product development/Quarterly meetings and bilingual transcripts",isDirectory:true)){}.padding(Brand.inset).frame(width:Brand.width).background(Brand.surface),name:"\(name)-archive-long-path",scheme:scheme,directory:directory)
             model.showingSettings=false;model.phase = .live;model.microphoneReady=true
@@ -91,6 +88,10 @@ import SayloriCore
             export(PanelView(model:model),name:"\(name)-nano-error",scheme:scheme,directory:directory)
             model.notice="";model.phase = .paused
             export(PanelView(model:model),name:"\(name)-paused",scheme:scheme,directory:directory)
+            model.phase = .live;model.microphoneReady=false
+            model.microphoneNotice="麦克风暂不可用，请检查系统声音输入设备。"
+            export(PanelView(model:model),name:"\(name)-microphone-lost",scheme:scheme,directory:directory)
+            model.microphoneNotice=""
         }
         model.phase = .idle;model.previewing=true;model.microphoneReady=false;model.microphoneEnabled=false
         for style in [CaptionStyle.light,.dark] {
@@ -159,6 +160,17 @@ import SayloriCore
         system.translationFinal = true
         model.consume(.local(system),sessionID:system.sessionID,origin:.system)
         export(CaptionView(model:model).frame(width:640,height:360),name:"focus-system-chinese",scheme:.dark,directory:directory)
+        system.sourceFinal = true
+        system.checkSource = true
+        system.source = "Can we move the meeting to Friday at 3 PM?"
+        system.translation = "我们可以把会议改到周五吗？"
+        model.consume(.local(system),sessionID:system.sessionID,origin:.system)
+        export(CaptionView(model:model).frame(width:400,height:300),name:"check-source",scheme:.dark,directory:directory)
+        // The longest toolbar: a status, a microphone problem and all buttons.
+        model.microphoneEnabled = true
+        model.microphoneNotice = "麦克风暂不可用，请检查系统声音输入设备。"
+        export(CaptionView(model:model).frame(width:400,height:300),name:"microphone-lost-narrow",scheme:.dark,directory:directory)
+        export(CaptionView(model:model).frame(width:720,height:340),name:"microphone-lost",scheme:.dark,directory:directory)
     }
     private static func export<V:View>(_ root:V,name:String,scheme:ColorScheme,directory:URL) {
         let host=NSHostingView(rootView:root.environment(\.colorScheme,scheme).environment(\.controlActiveState,.key))

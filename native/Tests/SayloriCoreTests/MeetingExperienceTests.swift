@@ -11,6 +11,12 @@ final class MeetingExperienceTests: XCTestCase {
         }
     }
 
+    func testAStoredCloudChoiceIsNoLongerAnEngine() {
+        // SessionModel then uses the automatic, on-device choice.
+        XCTAssertNil(MeetingEngine(rawValue: "cloud"))
+        XCTAssertEqual(MeetingEngine.allCases.map(\.rawValue), ["automatic", "apple", "nano"])
+    }
+
     func testOutputRanksAppsOnlyInExplicitPicker() {
         let remote = AudioSource(id: "com.example.remote", name: "UU 远程")
         let list = MeetingSourceList(apps: [.chrome, remote, remote], outputs: ["com.example.remote.helper", ""])

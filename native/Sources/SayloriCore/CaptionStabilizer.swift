@@ -9,6 +9,7 @@ public struct CaptionStabilizer: Sendable {
     private var shown: CaptionSegment?
     private var latest = ""
     private var previous = ""
+    private var latestUpdate: Date?
     private var changedAt = Date.distantPast
     public init() {}
 
@@ -30,12 +31,16 @@ public struct CaptionStabilizer: Sendable {
             shown = item
             latest = item.translation
             previous = ""
+            latestUpdate = item.previewUpdatedAt
             changedAt = now
             return frame(item, refresh: nil)
         }
-        if item.translation != latest {
+        // Two translations can agree verbatim. Count the second result,
+        // but never mistake a timer refresh or another speaker for a vote.
+        if item.translation != latest || (item.previewUpdatedAt != nil && item.previewUpdatedAt != latestUpdate) {
             previous = latest
             latest = item.translation
+            latestUpdate = item.previewUpdatedAt
         }
         let extends = item.translation.hasPrefix(Self.withoutTrailingMark(old.translation))
         // Task.sleep and Date use different clocks. Accept a refresh which
@@ -47,6 +52,7 @@ public struct CaptionStabilizer: Sendable {
         }
         var held = item
         held.source = old.source
+        held.sourceFinal = old.sourceFinal
         held.translation = old.translation
         return frame(held, refresh: changedAt.addingTimeInterval(Self.interval))
     }

@@ -7,14 +7,15 @@ public struct RecoveryBudget: Equatable, Sendable {
     public static let delays: [TimeInterval] = [1, 3, 8]
     public static let stableAfter: TimeInterval = 120
     public private(set) var attempts = 0
-    public init() {}
+    private let delays: [TimeInterval]
+    public init(delays: [TimeInterval] = RecoveryBudget.delays) { self.delays = delays }
 
     /// Seconds to wait before the next attempt, or nil once the budget is spent.
     public mutating func nextDelay(ranFor: TimeInterval) -> TimeInterval? {
         if ranFor >= Self.stableAfter { attempts = 0 }
-        guard attempts < Self.delays.count else { return nil }
+        guard attempts < delays.count else { return nil }
         defer { attempts += 1 }
-        return Self.delays[attempts]
+        return delays[attempts]
     }
 }
 

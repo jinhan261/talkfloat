@@ -50,7 +50,7 @@ def main():
     ET.SubElement(item, 'pubDate').text = email.utils.formatdate(usegmt=True)
     ET.SubElement(item, f'{{{SPARKLE}}}version').text = str(a.build)
     ET.SubElement(item, f'{{{SPARKLE}}}shortVersionString').text = a.version
-    ET.SubElement(item, f'{{{SPARKLE}}}minimumSystemVersion').text = '14.2'
+    ET.SubElement(item, f'{{{SPARKLE}}}minimumSystemVersion').text = '26.4'
     ET.SubElement(item, 'description').text = a.notes
     ET.SubElement(item, 'enclosure', url=a.url, length=str(a.asset.stat().st_size), type='application/octet-stream', **{f'{{{SPARKLE}}}edSignature': a.signature, f'{{{SPARKLE}}}os':'macos'})
     ET.indent(root, space='  ')

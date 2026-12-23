@@ -21,7 +21,7 @@ import SayloriCore
         UserDefaults.standard.set(NSStringFromSize(frame.size),forKey:"captionSize")
     }
     func runVisualReview() async {
-        // A labelled style preview only: no Keychain read, microphone, capture or API calls.
+        // A labelled style preview only: no microphone, capture or network use.
         if let window=popover.contentViewController?.view.window{TestDiagnostics.snapshot(window,"menu-panel")}
         model.showingSettings=true
         try? await Task.sleep(for:.milliseconds(250))
@@ -61,17 +61,17 @@ import SayloriCore
             model.setMode(value)
         }
         for _ in 0..<300 {
-            if model.mode.isLocal ? model.localModelsReady:!model.access.working{break}
+            if model.localModelsReady{break}
             try? await Task.sleep(for:.milliseconds(200))
         }
-        guard model.canStart,!model.mode.isLocal || model.localModelsReady else{
-            TestDiagnostics.update(["stage":"failed","error":model.mode.isLocal ? "Local models unavailable":"Credentials unavailable"]);return false
+        guard model.localModelsReady else{
+            TestDiagnostics.update(["stage":"failed","error":"Local models unavailable"]);return false
         }
         TestDiagnostics.update(["engine":model.mode.rawValue]);return true
     }
     func runMeetingTest() async {
         guard let directory=TestDiagnostics.directory else{return}
-        TestDiagnostics.update(["stage":"credential-wait"])
+        TestDiagnostics.update(["stage":"preparing"])
         let oldMode=model.mode;defer{model.setMode(oldMode)}
         guard await prepareEngine() else{return}
         let oldMic=model.microphoneEnabled
@@ -119,10 +119,10 @@ import SayloriCore
         if let window=popover.contentViewController?.view.window{TestDiagnostics.snapshot(window,"menu-panel")}
     }
     func runSelfTest() async {
-        TestDiagnostics.update(["stage":"credential-wait"])
+        TestDiagnostics.update(["stage":"preparing"])
         let oldMode=model.mode;defer{model.setMode(oldMode)}
         guard await prepareEngine() else{return}
-        TestDiagnostics.update(["stage":"starting","configured":model.configured,"credentialMode":model.credentials.legacy ? "App ID / Token":"API Key"])
+        TestDiagnostics.update(["stage":"starting"])
         let oldSource=model.source,oldMic=model.microphoneEnabled,savedFrame=panel.frame
         defer{restore(source:oldSource,microphone:oldMic,frame:savedFrame)}
         model.microphoneEnabled=CommandLine.arguments.contains("--with-microphone")

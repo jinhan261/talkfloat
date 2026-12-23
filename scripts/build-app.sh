@@ -11,7 +11,7 @@ fi
 IDENTITY="${TALKFLOAT_SIGN_IDENTITY:-${SAYLORI_SIGN_IDENTITY:-}}"
 if [[ "$MODE" == "--ad-hoc" ]]; then
     IDENTITY="-"
-    echo "Local ad-hoc build: updates may require new audio/Keychain authorization." >&2
+    echo "Local ad-hoc build: updates may require new audio authorization." >&2
 elif [[ -z "$IDENTITY" ]]; then
     IDENTITIES=("${(@f)$(security find-identity -v -p codesigning | sed -n 's/.*) \([A-F0-9]\{40\}\) "Apple Development:.*/\1/p')}")
     if [[ ${#IDENTITIES[@]} -eq 1 && -n "${IDENTITIES[1]}" ]]; then

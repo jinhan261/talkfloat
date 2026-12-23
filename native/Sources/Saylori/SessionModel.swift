@@ -38,7 +38,13 @@ import Combine
     private var everLive = false
     private var resumingFromPause = false
     private var revealOnLive = false
+    private let recoveryDelays: [TimeInterval]
     private var recoveryBudget = RecoveryBudget()
+    // The microphone recovers on its own. Meeting sound goes on meanwhile.
+    private var microphoneBudget = RecoveryBudget()
+    private var microphoneLiveSince: Date?
+    private var microphoneWasReady = false
+    private var skippedAudio: [String: Double] = [:]
     private var stabilizer = CaptionStabilizer()
     private var systemActivity: NSObjectProtocol?
     var onClickThrough: ((Bool) -> Void)?
@@ -50,16 +56,22 @@ import Combine
     let shortcuts = MeetingShortcuts()
     var canPresent: Bool { !shield && (hasMeeting || previewing || justEnded) }
     var canStartFromMenu: Bool {
-        !busy && !setupInProgress && !preparingLocalModels && !updateInstallationInProgress && !archivePickerOpen && (checkedModels || !mode.isLocal)
+        !busy && !setupInProgress && !preparingLocalModels && !updateInstallationInProgress && !archivePickerOpen && checkedModels
     }
-    var canStart:Bool{!mode.requiresCredentials || configured}
     var canChangeMode: Bool {
         !active && !hasMeeting && !setupInProgress && !preparingLocalModels && !updateInstallationInProgress
     }
+    @Published private(set) var terms: [MeetingGlossary.Entry] = []
+    func updateTerms(_ entries: [MeetingGlossary.Entry]) {
+        guard canChangeMode else { return }
+        terms = MeetingGlossary(entries).entries
+        savePreference(terms.isEmpty ? nil : try? JSONEncoder().encode(terms), forKey: "meetingGlossary")
+    }
+
     func setMode(_ value: TranslationMode) { selectEngine(MeetingEngine(value)) }
 
     func selectEngine(_ choice: MeetingEngine) {
-        guard canChangeMode, !(privacy && choice == .cloud) else { return }
+        guard canChangeMode else { return }
         engineChoice = choice
         savePreference(choice.rawValue, forKey: "meetingEngine")
         checkNanoResources()
@@ -67,11 +79,10 @@ import Combine
         forgetEnded()
         notice = ""
         localModelNotice = ""
-        if choice == .cloud && !reviewOnly && !configured { Task { await access.load() } }
     }
 
     func setPrivacy(_ enabled: Bool) {
-        guard canChangeMode, !enabled || mode.isLocal else { return }
+        guard canChangeMode else { return }
         privacy = enabled
         savePreference(enabled, forKey: "meetingPrivacy")
         notice = ""
@@ -107,8 +118,7 @@ import Combine
 
     func requestStart() {
         guard canStartFromMenu else { onShowMenu?(); return }
-        if mode.isLocal && !localModelsReady { onSetup?() }
-        else if !canStart { openSettings(section: .connection) }
+        if !localModelsReady { onSetup?() }
         else { start(); if phase != .connecting { onShowMenu?() } }
     }
 
@@ -312,7 +322,6 @@ import Combine
 
     @Published var source=AudioSource.system {didSet{if !setupInProgress { savePreference(source.id,forKey:"sourceID");savePreference(source.name,forKey:"sourceName") }}}
     private(set) var captions=CaptionState()
-    private var previewDrafts:[CaptionSegment]=[]
     @Published private(set) var captionWindow = CaptionWindow()
     private var captionRefreshTask: Task<Void, Never>?
     @Published var appleModelsReady = false
@@ -327,7 +336,6 @@ import Combine
     var localModelsReady: Bool {
         mode.isCohere ? cohereInstalled && translationReady : appleModelsReady
     }
-    @available(macOS 26.4, *)
     func refreshLocalModels() async {
         checkNanoResources()
         translationReady = await FastPreview.translationInstalled()
@@ -338,16 +346,14 @@ import Combine
     @Published var preparingLocalModels=false
     var modelPreparationID=UUID()
     @Published var localModelNotice=""
-    private var previewGate=PreviewAudioGate()
+    private var playback=PlaybackEvidence()
     private var echoCanceller=ReferenceEchoCanceller()
     private var streamClocks:[String:Date]=[:]
-    private var fastSystem:AnyObject?
-    private var fastMicrophone:AnyObject?
     private var localTranslations:[UUID:CaptionSegment]=[:]
     private func refreshCaptionWindow() {
         let recent=captions.recentSegments(limit:64)
-        let readable=mode.isLocal ? recent.map{CaptionPresentation.keepingReadableTranslation($0,previous:localTranslations[$0.id])}:recent
-        var next = CaptionPresentation.window(cloud: readable, drafts: previewDrafts)
+        let readable=recent.map{CaptionPresentation.keepingReadableTranslation($0,previous:localTranslations[$0.id])}
+        var next = CaptionPresentation.window(readable)
         if let current = next.current {
             // Display only. The archive and the readable-pair cache keep every revision.
             let frame = stabilizer.present(current)
@@ -360,13 +366,17 @@ import Combine
         }
         let oldDeadline = captionWindow.nextRefresh
         if next != captionWindow { captionWindow = next }
-        guard next.nextRefresh != oldDeadline else { return }
+        // A wake-up can precede the Date deadline if the clock moved.
+        // An unchanged deadline still needs a timer after the old one fired.
+        guard next.nextRefresh != oldDeadline || (next.nextRefresh != nil && captionRefreshTask == nil) else { return }
         captionRefreshTask?.cancel()
         captionRefreshTask = nil
         if let deadline = next.nextRefresh {
             captionRefreshTask = Task { [weak self] in
                 do { try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow))) }
                 catch { return }
+                guard !Task.isCancelled else { return }
+                self?.captionRefreshTask = nil
                 self?.refreshCaptionWindow()
             }
         }
@@ -375,12 +385,7 @@ import Combine
     @Published var notice=""
     // Diagnostics only. No view shows it, so it must not redraw any.
     var level:Float=0
-    let access=CredentialSession()
-    var configured:Bool{access.credentials.isValid}
-    @Published var connectionChecking=false
-    @Published var connectionResult=""
     private var shortcutSubscription: AnyCancellable?
-    private var credentialSubscription:AnyCancellable?
     @Published var previewing=false
     @Published var visible=false
     @Published var locked=false
@@ -393,7 +398,7 @@ import Combine
     @Published var audioProbe:AudioProbeResult?
     @Published var systemSignalObserved=false
     var systemAudioSummary:String{systemSignalObserved ? "最近一次采音已收到声音。每次开始翻译时仍会检查输入。":(audioProbe?.message ?? "在首次设置中检测实际声音输入，无需录屏权限。")}
-    var safeToUpdate:Bool{UpdateSafety.canInstall(active:active,hasMeeting:hasMeeting,preparingModels:preparingLocalModels,setupBusy:setupInProgress,hasSaveError:!archiveError.isEmpty,editingSettings:archivePickerOpen || changingArchiveDirectory || connectionChecking || access.working)}
+    var safeToUpdate:Bool{UpdateSafety.canInstall(active:active,hasMeeting:hasMeeting,preparingModels:preparingLocalModels,setupBusy:setupInProgress,hasSaveError:!archiveError.isEmpty,editingSettings:archivePickerOpen || changingArchiveDirectory)}
     var onSetup:(()->Void)?
     var onCheckUpdates:(()->Void)?
     @Published var captionStyle=CaptionStyle(rawValue:UserDefaults.standard.string(forKey:"captionStyle") ?? "glass") ?? .glass {
@@ -405,7 +410,6 @@ import Combine
     @Published var showSource=UserDefaults.standard.object(forKey:"showSource") == nil ? true:UserDefaults.standard.bool(forKey:"showSource") {didSet{savePreference(showSource,forKey:"showSource")}}
     @Published var fontSize=UserDefaults.standard.double(forKey:"fontSize")==0 ? 30:UserDefaults.standard.double(forKey:"fontSize") {didSet{savePreference(fontSize,forKey:"fontSize")}}
     var onPreview:(()->Void)?;var onSettings:(()->Void)?;var onFailure:(()->Void)?; var onResetCaption:(()->Void)?; var onLive:(()->Void)?; var onVisibility:((Bool)->Void)?;var onLock:((Bool)->Void)?
-    var credentials:Credentials{access.credentials}
     @Published var microphoneEnabled=UserDefaults.standard.bool(forKey:"microphoneEnabled") {
         didSet{if !setupInProgress { savePreference(microphoneEnabled,forKey:"microphoneEnabled") }}
     }
@@ -429,6 +433,14 @@ import Combine
     var microphoneLevel:Float=0
     @Published var microphoneDevice=MicrophoneAudio.deviceName
     @Published var microphoneNotice=""
+    @Published private(set) var microphoneRecovering=false
+    enum MicrophoneTrouble { case recovering, lost }
+    /// For the caption window. An open menu is not needed to notice it.
+    var microphoneTrouble: MicrophoneTrouble? {
+        guard phase == .live, microphoneEnabled, !microphoneReady else { return nil }
+        if microphoneRecovering { return .recovering }
+        return microphoneBusy || microphoneNotice.isEmpty ? nil : .lost
+    }
     @Published var microphoneProcessingMode:Int?
     var microphoneIsolationActive:Bool{microphoneReady && microphoneProcessingMode==2}
     var microphoneProcessingLabel:String {
@@ -470,12 +482,14 @@ import Combine
     private var sleepObserver:NSObjectProtocol?
     private(set) var sentFrames=0
     private(set) var receivedEvents=0
-    var resourcesReleased:Bool{capture==nil && client==nil && sender==nil && receiver==nil && microphone==nil && fastSystem == nil && fastMicrophone == nil && micStop == nil}
+    var resourcesReleased:Bool{capture==nil && client==nil && sender==nil && receiver==nil && microphone==nil && micStop == nil}
     let reviewOnly:Bool
     init(reviewOnly: Bool = false, archiveStore: TranscriptStore = TranscriptStore(),
          systemInput: @escaping () -> any MeetingOutputCapture = { SystemAudio() },
          micInput: @escaping () -> any MeetingInputCapture = { MicrophoneAudio() },
-         engineFactory: ((AudioOrigin) -> any TranslationEngine)? = nil) {
+         engineFactory: ((AudioOrigin) -> any TranslationEngine)? = nil,
+         recoveryDelays: [TimeInterval] = RecoveryBudget.delays) {
+        self.recoveryDelays = recoveryDelays
         self.systemInput = systemInput
         self.micInput = micInput
         self.engineFactory = engineFactory
@@ -483,12 +497,15 @@ import Combine
         self.reviewOnly=reviewOnly
         if reviewOnly { checkedModels = true; return }
         let defaults = UserDefaults.standard
+        if TestDiagnostics.directory == nil, let data = defaults.data(forKey: "meetingGlossary"),
+           let saved = try? JSONDecoder().decode([MeetingGlossary.Entry].self, from: data) {
+            terms = MeetingGlossary(saved).entries
+        }
         privacy = defaults.bool(forKey: "meetingPrivacy")
-        let choice = defaults.string(forKey: "meetingEngine").flatMap(MeetingEngine.init(rawValue:)) ?? .automatic
-        engineChoice = privacy && choice == .cloud ? .automatic : choice
+        // A choice which no longer exists falls back to the automatic one.
+        engineChoice = defaults.string(forKey: "meetingEngine").flatMap(MeetingEngine.init(rawValue:)) ?? .automatic
         checkNanoResources()
         mode = engineChoice.resolve(nanoReady: cohereInstalled)
-        if #unavailable(macOS 26.4) { checkedModels = true }
         if let data=UserDefaults.standard.data(forKey:"archiveDirectoryBookmark") {
             do {
                 var stale=false
@@ -498,10 +515,8 @@ import Combine
                 if stale{savePreference(try url.bookmarkData(options:.withSecurityScope,includingResourceValuesForKeys:nil,relativeTo:nil),forKey:"archiveDirectoryBookmark")}
             }catch{archiveLocationError="存储位置不可用，请在设置 → 会议记录中重新选择文件夹。"}
         }
-        if #available(macOS 26.4,*){Task{await refreshLocalModels()}}
+        Task{await refreshLocalModels()}
         shortcutSubscription = shortcuts.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
-        credentialSubscription=access.objectWillChange.sink{[weak self] in self?.objectWillChange.send()}
-        if mode == .doubao && !CommandLine.arguments.contains("--ui-review"){Task{await access.load()}}
         if !UserDefaults.standard.bool(forKey:"continuityLayoutV1") {
             fontSize=30;showSource=true;savePreference(true,forKey:"continuityLayoutV1")
             UserDefaults.standard.removeObject(forKey:"captionSize")
@@ -528,46 +543,32 @@ import Combine
     private func savePreference(_ value:Any?,forKey key:String){
         if !reviewOnly && TestDiagnostics.directory == nil {UserDefaults.standard.set(value,forKey:key)}
     }
-    var busy:Bool{phase == .checking || phase == .connecting || phase == .stopping || connectionChecking || changingArchiveDirectory}
+    var busy:Bool{phase == .checking || phase == .connecting || phase == .stopping || changingArchiveDirectory}
     var active:Bool{phase == .live || busy}
     func refreshMicrophoneDevice() {
         if !microphoneReady && !microphoneBusy { microphoneDevice = MicrophoneAudio.deviceName }
-    }
-    func applyCredentials(remember:Bool)async{
-        guard !active else{return}
-        let value=access.draft.trimmed
-        guard value.isValid else{return}
-        connectionChecking=true;connectionResult="正在检查连接…"
-        defer{connectionChecking=false}
-        access.useForSession(value)
-        if remember{await access.persist(value)}
-        connectionResult=await testConnection()
     }
     func start(continuing: Bool = false){
         guard !active,!updateInstallationInProgress,!preparingLocalModels else{return}
         guard meeting?.endedAt == nil else{notice="请先重试保存上一次记录";return}
         guard archiveLocationError.isEmpty || offRecord else{notice=archiveLocationError;return}
-        guard !privacy || mode.isLocal else { notice = "隐私模式仅允许本机翻译"; return }
         if meeting == nil && engineChoice == .automatic && !reviewOnly {
             checkNanoResources()
             mode = engineChoice.resolve(nanoReady: cohereInstalled)
         }
-        guard canStart else{notice="请在设置中连接豆包同传";return}
-        if mode.isLocal {
-            guard #available(macOS 26.4,*) else{notice="本地模型模式需要 macOS 26.4 或更新版本；可手动切换豆包。";return}
-            if mode.isCohere {
-                checkNanoResources()
-                guard cohereInstalled else { notice = CohereWorker.missing; return }
-            }
-            if !localModelsReady{notice="请先准备本地英语与中文模型";return}
+        if mode.isCohere {
+            checkNanoResources()
+            guard cohereInstalled else { notice = CohereWorker.missing; return }
         }
+        guard localModelsReady else{notice="请先准备本地英语与中文模型";return}
         previewing=false
         dismissEnded()
         pauseNote = ""
         resumingFromPause = continuing || phase == .paused
         revealOnLive = continuing
         everLive = false
-        recoveryBudget = RecoveryBudget()
+        recoveryBudget = RecoveryBudget(delays: recoveryDelays)
+        resetMicrophoneRecovery()
         if meeting == nil { beginMeeting() }
         let token=UUID();generation=token;notice="";phase = .connecting;level=0;sentFrames=0;receivedEvents=0
         operation=Task{[weak self] in await self?.connect(token)}
@@ -580,7 +581,7 @@ import Combine
         forgetEnded()
         clock = ListeningClock()
         flushMarkdown = false
-        previewGate = PreviewAudioGate()
+        playback = PlaybackEvidence()
         echoCanceller = ReferenceEchoCanceller(diagnostics: TestDiagnostics.directory != nil && keepRecord)
         microphoneNotice = ""
         clearTranscript()
@@ -591,18 +592,16 @@ import Combine
     }
     private func clearTranscript() {
         streamClocks = [:]
+        skippedAudio = [:]
         captions = CaptionState()
-        previewDrafts = []
         localTranslations = [:]
         stabilizer.reset()
         backToLive()
         refreshCaptionWindow()
     }
-    private func makeEngine(origin:AudioOrigin)throws->any TranslationEngine {
+    private func makeEngine(origin:AudioOrigin)->any TranslationEngine {
         if let engineFactory { return engineFactory(origin) }
-        if mode == .doubao{return DoubaoEngine()}
-        if #available(macOS 26.4,*){return LocalTranslationEngine(origin:origin,mode:mode)}
-        throw SayError.message("本地模型模式需要 macOS 26.4 或更新版本；可手动切换豆包。")
+        return LocalTranslationEngine(origin:origin,mode:mode,glossary:MeetingGlossary(terms))
     }
     private func connect(_ token:UUID) async {
         let audio=systemInput();capture=audio
@@ -610,22 +609,19 @@ import Combine
             await recovery?.value
             guard token==generation,!Task.isCancelled else{return}
             guard archiveLocationError.isEmpty || !keepRecord else{throw SayError.message(archiveLocationError)}
-            let service=try makeEngine(origin:.system);client=service;captions.beginStream(service.sessionID)
-            let preview=await makeFastPreview(sessionID:service.sessionID,origin:.system)
-            guard token==generation,!Task.isCancelled else{if #available(macOS 26.4,*),let preview=preview as? FastPreview{await preview.stop()};return}
-            fastSystem=preview
+            let service=makeEngine(origin:.system);client=service
             systemSignalObserved=false
             audio.onLevel={[weak self] value in Task{@MainActor in guard let self,self.generation==token else{return};self.level=value;if value>0.001 {self.lastSignal=Date();if !self.systemSignalObserved{self.systemSignalObserved=true}}}}
-            TestDiagnostics.record("capture-start",["source":source.id,"credentialMode":credentials.legacy ? "App ID / Token":"API Key","configured":configured])
+            TestDiagnostics.record("capture-start",["source":source.id])
             let selectedSource=source
             try await audio.start(source:selectedSource)
             TestDiagnostics.record("capture-started")
             guard token==generation,!Task.isCancelled else{audio.stop();return}
-            // One stream throughout. A cloud engine never receives audio from before
-            // it was ready. On this Mac the last few seconds are kept, so the first
-            // words after Start, Continue or a recovery are translated too.
-            let relay=AudioRelay(service:service,preroll:mode.isLocal ? 3 : 0)
-            let previewGate=self.previewGate
+            // One stream throughout. The last few seconds before the engine was ready
+            // are kept, so the first words after Start, Continue or a recovery are
+            // translated too.
+            let relay=AudioRelay(service:service,preroll:3)
+            let playback=self.playback
             let echoCanceller=self.echoCanceller
             let reports = AudioMonitor<AudioSendStats> { [weak self] in self?.frameSent($0, token: token) }
             sender=Task.detached{
@@ -633,23 +629,19 @@ import Combine
                 for try await frame in audio.frames {
                     try Task.checkCancellation()
                     if let stats=try await relay.forward(frame) {
-                        previewGate.observeSystem(frame.data,now:stats.streamStartedUptime+stats.audioEndMS/1000)
+                        playback.observeSystem(frame.data,now:stats.streamStartedUptime+stats.audioEndMS/1000)
                         echoCanceller.observeSystem(frame.data,end:stats.streamStartedUptime+stats.audioEndMS/1000)
-                        if #available(macOS 26.4,*),let preview=preview as? FastPreview{preview.feed(frame.data)}
                         reports.publish(stats)
                     }
                 }
             }
             TestDiagnostics.record("connection-start")
-            try await service.start(credentials)
+            try await service.start()
             TestDiagnostics.record("connection-ready",["session":service.sessionID,"origin":"system","engine":mode.rawValue])
             guard token==generation,!Task.isCancelled else { return }
             await relay.enable()
             guard token==generation,!Task.isCancelled else { return }
-            if var interruptions=meeting?.interruptions,let i=interruptions.lastIndex(where:{$0.origin == .system && $0.endedAt==nil}){
-                interruptions[i].endedAt=Date();meeting?.interruptions=interruptions
-                notice="已恢复翻译；连接中断已标在会议记录中。"
-            }
+            if meeting?.closeInterruption(.system) == true { notice="已恢复翻译；连接中断已标在会议记录中。" }
             let shouldShow = !shield && (visible || revealOnLive || (!everLive && meeting?.pauses.isEmpty == true))
             revealOnLive = false
             let firstTime = !everLive
@@ -681,18 +673,16 @@ import Combine
             error is CohereError
         // Permission or resource problems on a first start need the user. Once a
         // meeting is running, restart it instead of ending it.
-        let restartable = mode.isLocal ? everLive : SayError.canRetry(error)
         let ran = phase == .live ? liveSince.map { Date().timeIntervalSince($0) } ?? 0 : 0
-        let retryAfter = fallback || !restartable ? nil : recoveryBudget.nextDelay(ranFor: ran)
+        let retryAfter = fallback || !everLive ? nil : recoveryBudget.nextDelay(ranFor: ran)
         let resuming = resumingFromPause
         // Own the transition before the first suspension. Stop, Pause and Quit
         // join this task instead of finishing an engine which is being aborted.
         let id = UUID()
         phase = .stopping
         generation = id
-        let service = client, preview = fastSystem
+        let service = client
         client = nil
-        fastSystem = nil
         capture?.stop()
         capture = nil
         sender?.cancel()
@@ -700,9 +690,7 @@ import Combine
         sender = nil
         receiver = nil
         let task = Task {
-            if #available(macOS 26.4,*), let preview = preview as? FastPreview { await preview.stop() }
             await service?.abort()
-            self.previewDrafts.removeAll { $0.audioOrigin == .system }
             self.refreshCaptionWindow()
             self.level = 0
             await self.afterFailure(error, fallback: fallback, retryAfter: retryAfter, resuming: resuming, cleanupToken: id)
@@ -724,11 +712,7 @@ import Combine
             operation = Task { [weak self] in await self?.connect(next) }
             return
         }
-        var interruptions=meeting?.interruptions ?? []
-        // Several attempts can belong to one gap. Keep its original start.
-        if !interruptions.contains(where: { $0.origin == .system && $0.endedAt == nil }) {
-            interruptions.append(MeetingInterruption(origin:.system,reason:error.localizedDescription));meeting?.interruptions=interruptions
-        }
+        meeting?.openInterruption(.system,reason:error.localizedDescription)
         TestDiagnostics.record("failure",["message":error.localizedDescription,"recoverable":retryAfter != nil])
         if let retryAfter {
             phase = .connecting
@@ -741,11 +725,12 @@ import Combine
                 guard let self,self.generation==next else{return}
                 await self.connect(next)
             }
-        }else if resuming {
+        }else if resuming || (everLive && !setupInProgress) {
             // The earlier part of this meeting is intact. Let the user try again.
             phase = .stopping
             await stopMicrophone()
             notice = error.localizedDescription
+            if everLive { pauseNote = "翻译中断后未能恢复，已自动暂停。可以继续本场会议。" }
             await saveRecord(paused: true)
             phase = .paused
             onFailure?()
@@ -761,7 +746,7 @@ import Combine
         }
     }
     func stop(paused:Bool=false) async {
-        // Quit or End during a pending Pause must wait for its server tail and archive.
+        // Quit or End during a pending Pause must wait for its last sentence and archive.
         if let pending=stoppingOperation {
             await pending.task.value
             if stoppingOperation?.id==pending.id{stoppingOperation=nil}
@@ -813,9 +798,7 @@ import Combine
             }
         }
         await receiver?.value
-        if #available(macOS 26.4,*),let preview=fastSystem as? FastPreview{await preview.stop()};fastSystem=nil
         await microphoneStop.value
-        previewDrafts=[]
         refreshCaptionWindow()
         generation=UUID();receiver?.cancel();sender=nil;receiver=nil;client=nil
         if paused && !(wasConnecting && resumingFromPause) {meeting?.pauses.append(Date())}
@@ -826,47 +809,94 @@ import Combine
     }
     private func frameSent(_ stats:AudioSendStats,token:UUID){
         guard generation==token else{return};sentFrames += 1
-        if let id=client?.sessionID{registerClock(stats,sessionID:id)}
+        if let id=client?.sessionID{registerClock(stats,sessionID:id);noteMissingAudio(stats,sessionID:id,origin:.system)}
         guard TestDiagnostics.directory != nil else { return }
-        if sentFrames%125==0{TestDiagnostics.record("preview-gate",["suppressedPackets":previewGate.suppressedPackets,"playbackCorrelation":previewGate.latestCorrelation,"echoReductionDB":echoCanceller.reductionDB,"echoAlignment":echoCanceller.alignment])}
+        if sentFrames%125==0{TestDiagnostics.record("playback-evidence",["playbackCorrelation":playback.latestCorrelation,"echoReductionDB":echoCanceller.reductionDB,"echoAlignment":echoCanceller.alignment])}
         TestDiagnostics.record("audio-send",["origin":"system","session":client?.sessionID ?? "","queueMS":stats.queueMS,"sendMS":stats.sendMS,"audioEndMS":stats.audioEndMS,"sendUptime":stats.sendUptime])
     }
     private func registerClock(_ stats:AudioSendStats,sessionID:String){
         guard streamClocks[sessionID]==nil else{return}
         let date=Date().addingTimeInterval(stats.streamStartedUptime-ProcessInfo.processInfo.systemUptime)
         streamClocks[sessionID]=date;captions.setStreamClock(sessionID,startedAt:date)
-        for index in previewDrafts.indices where previewDrafts[index].sessionID == sessionID {
-            previewDrafts[index].audioEpoch = date.timeIntervalSince1970
-        }
         refreshCaptionWindow()
         TestDiagnostics.record("stream-clock",["session":sessionID,"epoch":date.timeIntervalSince1970])
+    }
+    /// Listening went on, so this is a mark in the record and not a restart.
+    private func noteMissingAudio(_ stats:AudioSendStats,sessionID:String,origin:AudioOrigin){
+        let total=stats.skippedMS/1000,seconds=total-(skippedAudio[sessionID] ?? 0)
+        guard seconds>0,let started=streamClocks[sessionID] else{return}
+        skippedAudio[sessionID]=total
+        meeting?.addMissingAudio(origin,seconds:seconds,until:started.addingTimeInterval(stats.audioEndMS/1000))
+        notice="电脑繁忙，约 \(max(1,Int(seconds.rounded()))) 秒\(origin == .microphone ? "麦克风":"会议")声音未识别。"+(offRecord ? "":"已标在会议记录中。")
+        TestDiagnostics.record("audio-skipped",["origin":origin.rawValue,"seconds":seconds])
+        scheduleSave()
     }
     private func weakPlaybackLeak(_ item:CaptionSegment)->Bool {
         guard item.audioOrigin == .microphone,let epoch=item.audioEpoch else{return false}
         let offset=ProcessInfo.processInfo.systemUptime-Date().timeIntervalSince1970
         let start=epoch+Double(item.startMS)/1000+offset
         let end=epoch+Double(max(item.startMS+240,item.endMS))/1000+offset
-        return previewGate.isWeakPlaybackLeak(start:start,end:end)
+        return playback.isWeakPlaybackLeak(start:start,end:end)
     }
     private func playbackConfidence(_ item:CaptionSegment)->Double {
         guard item.audioOrigin == .microphone,let epoch=item.audioEpoch else{return 0}
         let offset=ProcessInfo.processInfo.systemUptime-Date().timeIntervalSince1970
-        return previewGate.playbackConfidence(start:epoch+Double(item.startMS)/1000+offset,end:epoch+Double(item.endMS)/1000+offset)
+        return playback.playbackConfidence(start:epoch+Double(item.startMS)/1000+offset,end:epoch+Double(item.endMS)/1000+offset)
     }
     func setMicrophone(_ enabled:Bool){
         guard !microphoneBusy else{return}
         microphoneEnabled=enabled;microphoneNotice=""
+        resetMicrophoneRecovery()
         if phase == .live {
             if enabled{beginMicrophone(generation)}else{Task{await self.stopMicrophone()}}
+        }
+    }
+    private func resetMicrophoneRecovery(){
+        microphoneBudget=RecoveryBudget(delays:recoveryDelays)
+        microphoneLiveSince=nil;microphoneWasReady=false
+        if microphoneRecovering{microphoneRecovering=false}
+    }
+    /// The same rule as for meeting sound. Only a microphone which has already
+    /// worked in this session is reopened. A denied permission needs the user.
+    private func microphoneFailed(_ error:Error,session:UUID){
+        let message=error.localizedDescription
+        TestDiagnostics.record("microphone-failure",["message":message])
+        guard micStop == nil else{
+            // Closing the route could not finish its last sentence.
+            microphoneNotice=message
+            meeting?.openInterruption(.microphone,reason:message);meeting?.closeInterruption(.microphone)
+            scheduleSave()
+            return
+        }
+        let ran=microphoneLiveSince.map{Date().timeIntervalSince($0)} ?? 0
+        let retry=microphoneWasReady ? microphoneBudget.nextDelay(ranFor:ran):nil
+        microphoneLiveSince=nil
+        microphoneRecovering=retry != nil
+        microphoneNotice=message
+        microphoneReady=false
+        microphoneBusy=true
+        meeting?.openInterruption(.microphone,reason:message)
+        scheduleSave()
+        let broken=microphoneGeneration
+        Task{[weak self] in
+            guard let self,self.microphoneGeneration==broken else{return}
+            await self.stopMicrophone()
+            // Every later start or stop replaces this value and cancels the retry.
+            let idle=self.microphoneGeneration
+            if let retry{
+                do{try await Task.sleep(for:.seconds(retry))}catch{return}
+            }
+            // While meeting sound reconnects, going live opens the microphone.
+            guard retry != nil || self.generation != session,self.microphoneGeneration==idle,
+                  self.phase == .live,self.microphoneEnabled else{return}
+            self.beginMicrophone(self.generation)
         }
     }
     private func beginMicrophone(_ token:UUID){
         guard generation == token, microphone == nil, micStop == nil else { return }
         let micToken=UUID();microphoneGeneration=micToken
         let echoCanceller=self.echoCanceller
-        let service:any TranslationEngine
-        do{service=try makeEngine(origin:.microphone)}catch{microphoneNotice=error.localizedDescription;return}
-        let route=MicrophoneRoute(service:service, audio:micInput(), processAudio:{echoCanceller.process($0)})
+        let route=MicrophoneRoute(service:makeEngine(origin:.microphone), audio:micInput(), processAudio:{echoCanceller.process($0)})
         microphone=route;microphoneBusy=true;microphoneProcessingMode=nil
         route.nearSpeechGate.setEnabled(microphoneNearField)
         route.nearSpeechGate.setThresholdDB(microphoneThresholdDB)
@@ -876,7 +906,6 @@ import Combine
             self.meter.update(rmsDB: observation.rmsDB, passing: observation.isPassing)
             TestDiagnostics.update(["microphoneRMSDB":observation.rmsDB,"microphoneThresholdDB":observation.thresholdDB,"microphonePassing":observation.isPassing])
         }
-        captions.beginStream(route.service.sessionID,origin:.microphone)
         route.audio.onDiagnostics={values in Task{@MainActor in TestDiagnostics.record("microphone-format",values)}}
         route.audio.onProcessingMode={[weak self] mode in Task{@MainActor in
             guard let self,self.microphoneGeneration==micToken else{return}
@@ -890,45 +919,29 @@ import Combine
             TestDiagnostics.record("microphone-device",["name":name])
         }}
         route.audio.onLevel={[weak self] value in Task{@MainActor in if self?.microphoneGeneration==micToken{self?.microphoneLevel=value}}}
-        route.onReady={[weak self] in guard let self,self.microphoneGeneration==micToken else{return};self.microphoneBusy=false;self.microphoneReady=true}
+        route.onReady={[weak self] in guard let self,self.microphoneGeneration==micToken else{return}
+            self.microphoneBusy=false;self.microphoneReady=true
+            self.microphoneWasReady=true;self.microphoneLiveSince=Date()
+            self.microphoneRecovering=false;self.microphoneNotice=""
+            if self.meeting?.closeInterruption(.microphone) == true{self.scheduleSave()}
+        }
         let microphoneSession=route.service.sessionID
         route.onSent = { [weak self] stats in
             guard let self, self.microphoneGeneration == micToken else { return }
             self.registerClock(stats, sessionID: microphoneSession)
+            self.noteMissingAudio(stats, sessionID: microphoneSession, origin: .microphone)
         }
         route.onUpdate={[weak self] update in
             guard let self,self.microphoneGeneration==micToken else{return}
             self.consume(update,sessionID:microphoneSession,origin:.microphone)
         }
-        route.onFailure={[weak self] message in
+        route.onFailure={[weak self] error in
             guard let self,self.microphoneGeneration==micToken else{return}
-            var gaps=self.meeting?.interruptions ?? []
-            gaps.append(MeetingInterruption(origin:.microphone,reason:message));self.meeting?.interruptions=gaps;self.scheduleSave()
-            self.microphoneNotice = message
-            self.microphoneReady = false
-            self.microphoneBusy = true
-            if self.micStop == nil {
-                Task { [weak self] in
-                    guard let self, self.microphoneGeneration == micToken else { return }
-                    await self.stopMicrophone()
-                    if self.generation != token, self.phase == .live, self.microphoneEnabled {
-                        self.beginMicrophone(self.generation)
-                    }
-                }
-            }
-            TestDiagnostics.record("microphone-failure",["message":message])
+            self.microphoneFailed(error,session:token)
         }
-        Task{
-            let preview=await makeFastPreview(sessionID:microphoneSession,origin:.microphone)
-            guard microphoneGeneration==micToken, micStop == nil else{if #available(macOS 26.4,*),let preview=preview as? FastPreview{await preview.stop()};return}
-            fastMicrophone=preview
-            let gate=self.previewGate
-            route.onAudio={data,stats in
-                let filtered=gate.microphonePreview(data,now:stats.streamStartedUptime+stats.audioEndMS/1000)
-                if #available(macOS 26.4,*),let preview=preview as? FastPreview{preview.feed(filtered)}
-            }
-            route.start(credentials)
-        }
+        let playback=self.playback
+        route.onAudio={data,stats in playback.observeMicrophone(data,now:stats.streamStartedUptime+stats.audioEndMS/1000)}
+        route.start()
     }
     private func stopMicrophone() async {
         if let micStop { await micStop.value; return }
@@ -939,13 +952,10 @@ import Combine
     }
     private func releaseMicrophone() async {
         await microphone?.stop()
-        if #available(macOS 26.4,*), let preview = fastMicrophone as? FastPreview { await preview.stop() }
-        fastMicrophone = nil
         microphoneRMSDB = -120
         microphonePassing = false
         microphoneProcessingMode = nil
         micStop = nil
-        previewDrafts.removeAll{$0.audioOrigin == .microphone}
         refreshCaptionWindow()
         microphoneGeneration=UUID();microphone=nil;microphoneReady=false;microphoneLevel=0;microphoneBusy=false
     }
@@ -962,11 +972,6 @@ import Combine
             flushMarkdown = true
             scheduleSave()
             return
-        case .cloud(let event):
-            TestDiagnostics.record("event",["origin":origin.rawValue,"session":sessionID,"type":event.type,"text":event.text,"status":event.status,"message":event.message,"startMS":event.start,"endMS":event.end,"receivedUptime":event.receivedAt,"displayLagMS":(ProcessInfo.processInfo.systemUptime-event.receivedAt)*1000])
-            if origin == .system,event.type==250{level=0}
-            guard (650...655).contains(event.type) else { return }
-            captions.apply(event,streamID:sessionID)
         case .local(var item):
             item.audioEpoch=streamClocks[sessionID]?.timeIntervalSince1970 ?? item.audioEpoch
             if origin == .system && item.translation.isEmpty { measureDelay(item) }
@@ -974,8 +979,11 @@ import Combine
             captions.upsertLocal(item)
             if !item.translation.isEmpty,localTranslations[item.id]?.translationFinal != true || item.translationFinal {
                 localTranslations[item.id]=item
-                let visibleIDs=Set(captions.recentSegments(limit:64).map(\.id))
-                localTranslations=localTranslations.filter{visibleIDs.contains($0.key)}
+                // Avoid rebuilding the whole cache on every partial result.
+                if localTranslations.count > 80 {
+                    let visibleIDs = Set(captions.recentSegments(limit: 64).map(\.id))
+                    localTranslations = localTranslations.filter { visibleIDs.contains($0.key) }
+                }
             }
             TestDiagnostics.record("caption-update",["id":item.id.uuidString,"session":sessionID,"origin":origin.rawValue,"startMS":item.startMS,"endMS":item.endMS,"source":item.source,"text":item.translation,"sourceFinal":item.sourceFinal,"translationFinal":item.translationFinal,"uptime":ProcessInfo.processInfo.systemUptime])
         }
@@ -983,7 +991,6 @@ import Combine
             lastSpeech = Date()
             switch update {
             case .local(let item) where item.hasReadableTranslation: lastTranslation = Date()
-            case .cloud(let event) where event.type >= 653 && !event.text.isEmpty: lastTranslation = Date()
             default: break
             }
         }
@@ -1011,37 +1018,10 @@ import Combine
             "currentOrigin":current?.audioOrigin.rawValue ?? "none","currentID":current?.id.uuidString ?? "",
             "currentHasTranslation":current?.hasReadableTranslation ?? false])
     }
-    private func makeFastPreview(sessionID:String,origin:AudioOrigin) async -> AnyObject? {
-        guard mode == .doubao,!CommandLine.arguments.contains("--no-cloud-preview") else{return nil}
-        if #available(macOS 26.4,*){
-            if !appleModelsReady{appleModelsReady=await FastPreview.available()}
-            guard appleModelsReady else{return nil}
-            let preview=FastPreview(sessionID:sessionID,origin:origin)
-            preview.onCaption={[weak self] item in
-                guard let self else{return}
-                var value=item
-                value.audioEpoch=self.streamClocks[sessionID]?.timeIntervalSince1970
-                value.weakPlaybackLeak=self.weakPlaybackLeak(value)
-                value.playbackConfidence=self.playbackConfidence(value)
-                if let i=self.previewDrafts.firstIndex(where:{$0.id==item.id}){
-                    value.id=self.previewDrafts[i].id;value.receivedAt=self.previewDrafts[i].receivedAt;self.previewDrafts[i]=value
-                }else{self.previewDrafts.append(value)}
-                self.previewDrafts=CaptionPresentation.latestDrafts(self.previewDrafts)
-                self.refreshCaptionWindow()
-                self.tracePresentation()
-                if self.displayCurrent?.id==value.id {
-                    TestDiagnostics.record("preview-display",["session":sessionID,"origin":origin.rawValue,"startMS":value.startMS,"endMS":value.endMS,"source":value.source,"text":value.translation,"uptime":ProcessInfo.processInfo.systemUptime])
-                }
-            }
-            preview.onFailure={[weak self] message in self?.localModelNotice=message;TestDiagnostics.record("local-failure",["message":message,"origin":origin.rawValue])}
-            do{try await preview.start();return preview}catch{localModelNotice="本机预览暂不可用；豆包翻译继续。";await preview.stop()}
-        }
-        return nil
-    }
     func injectTransientFailureForTest() async {
         guard TestDiagnostics.directory != nil,CommandLine.arguments.contains("--recovery-test"),phase == .live else{return}
         TestDiagnostics.record("injected-transient-failure")
-        await failed(SayError.service(55000001,"diagnostic recovery probe"),token:generation)
+        await failed(SayError.message("diagnostic recovery probe"),token:generation)
     }
     func retrySave() async {
         if let meeting { await saveRecord(ending: meeting.endedAt != nil ? "已结束" : nil, paused: phase == .paused); return }
@@ -1182,10 +1162,5 @@ import Combine
             }
             return result
         }catch{audio.stop();guard generation==token else{return "检测已结束"};capture=nil;phase = .failed;notice=error.localizedDescription;return error.localizedDescription}
-    }
-    func testConnection() async ->String {
-        let service=ASTClient()
-        do{try await service.connect(credentials);_ = await service.finish();return "连接成功，可以开始翻译"}
-        catch{return error.localizedDescription}
     }
 }

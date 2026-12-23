@@ -16,14 +16,16 @@ public struct CaptionSegment: Codable, Identifiable, Sendable, Equatable {
     public var translation = ""
     public var sourceFinal = false
     public var translationFinal = false
+    /// Final numbers or dates could not be reconciled, even after a limited retry.
+    public var checkSource: Bool?
     public var translationStarted = false
     public var receivedAt = Date()
     public var origin: AudioOrigin?
-    /// Local preview only; cloud archives never substitute speculative text for final text.
+    /// Not final yet. Later recognition may still change the words.
     public var provisional: Bool?
-    /// Arrival of translated text, including an on-device preview or a service revision.
+    /// Arrival of translated text, including a revision of a draft.
     public var previewUpdatedAt: Date?
-    /// Absolute clock of sample zero, shared by cloud and local ASR in this stream.
+    /// Absolute clock of sample zero in this stream.
     public var audioEpoch:Double?
     /// Original mic text remains in JSON; presentation may identify overlapping echo.
     public var possibleEchoOf:UUID?

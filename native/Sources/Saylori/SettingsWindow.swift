@@ -3,12 +3,13 @@ import AppKit
 import SayloriCore
 
 enum SettingsSection:String,CaseIterable,Identifiable {
-    case general, appearance, shortcuts, archive, connection, about
+    case general, appearance, glossary, shortcuts, archive, connection, about
     var id: String { rawValue }
     var title: String {
         switch self {
         case .general: return "会议与声音"
         case .appearance: return "字幕外观"
+        case .glossary: return "会议术语"
         case .shortcuts: return "快捷键"
         case .archive: return "会议记录"
         case .connection: return "高级设置"
@@ -19,6 +20,7 @@ enum SettingsSection:String,CaseIterable,Identifiable {
         switch self {
         case .general: return "waveform"
         case .appearance: return "captions.bubble"
+        case .glossary: return "character.book.closed"
         case .shortcuts: return "keyboard"
         case .archive: return "folder"
         case .connection: return "slider.horizontal.3"
@@ -29,9 +31,10 @@ enum SettingsSection:String,CaseIterable,Identifiable {
         switch self {
         case .general: return "检查声音来源，调节麦克风，管理共享屏幕时的显示。"
         case .appearance: return "调整字幕的布局、大小和背景。"
+        case .glossary: return "为产品名、项目名和缩写指定常用译法。"
         case .shortcuts: return "切换到会议软件后仍可以使用。"
         case .archive: return "选择是否保留会议文字和保存位置。"
-        case .connection: return "指定翻译引擎，配置云端服务。"
+        case .connection: return "选择在这台 Mac 上使用的翻译引擎。"
         case .about: return "版本、更新与问题反馈。"
         }
     }
@@ -68,6 +71,7 @@ struct SettingsView:View {
                         switch model.settingsSection{
                         case .general:general
                         case .appearance:AppearanceSettings(model:model)
+                        case .glossary:GlossarySettings(model:model)
                         case .connection:advanced
                         case .shortcuts:ShortcutSettings(shortcuts:model.shortcuts)
                         case .archive:ArchiveSettings(model:model)
@@ -85,10 +89,9 @@ struct SettingsView:View {
                          state: model.systemSignalObserved ? "已收到声音" : "尚未检测")
             ReadinessRow(icon: "mic", title: "我的麦克风", detail: setup.microphoneAuthorized ? model.microphoneDevice : setup.microphoneDenied ? "权限已被拒绝。请点下方「麦克风权限」，在系统设置中允许 TalkFloat。" : "首次打开麦克风时会请求权限。",
                          ready: setup.microphoneAuthorized, state: setup.microphoneAuthorized ? "已允许" : setup.microphoneDenied ? "已拒绝" : "未请求")
-            ReadinessRow(icon: model.mode.isLocal ? "desktopcomputer" : "cloud",
-                         title: model.mode.isLocal ? "本机翻译" : "云端翻译",
-                         detail: model.mode.isLocal ? (model.localModelsReady ? "已就绪，声音留在这台 Mac 上。" : "在声音测试中准备语言资源。") : "所选声音会上传并按用量计费。",
-                         ready: model.mode.isLocal ? model.localModelsReady : model.configured)
+            ReadinessRow(icon: "desktopcomputer", title: "本机翻译",
+                         detail: model.localModelsReady ? "已就绪，声音留在这台 Mac 上。" : "在声音测试中准备语言资源。",
+                         ready: model.localModelsReady)
             HStack {
                 Button("声音测试…") { model.onSetup?() }.disabled(model.active || model.hasMeeting || model.shield || updates.installing)
                 Spacer()
@@ -107,43 +110,30 @@ struct SettingsView:View {
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in setup.refreshMicrophone() }
     }
 
-    @State private var confirmCloud = false
     private var advanced: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("翻译引擎").font(.system(size: 13, weight: .medium))
-            ChoiceStrip(title: "翻译引擎", options: [(MeetingEngine.automatic, "自动"), (.apple, "Apple"), (.nano, "Cohere Nano"), (.cloud, "豆包云端")],
-                        selection: Binding(get: { model.engineChoice }, set: { choice in
-                if choice == .cloud && model.engineChoice != .cloud { confirmCloud = true }
-                else { model.selectEngine(choice) }
-            })).disabled(!model.canChangeMode)
-                .alert(model.privacy ? "隐私模式仅支持本机翻译" : "开启云端翻译？", isPresented: $confirmCloud) {
-                    if !model.privacy { Button("开启云端翻译") { model.selectEngine(.cloud) } }
-                    Button("取消", role: .cancel) {}
-                } message: {
-                    Text(model.privacy ? "如需使用云端，请先在会议记录中关闭隐私模式。" : "开始后，所选声音会发送至火山引擎并按用量计费。此选择会保留到下次更改。")
-                }
+            ChoiceStrip(title: "翻译引擎", options: [(MeetingEngine.automatic, "自动"), (.apple, "Apple"), (.nano, "Cohere Nano")],
+                        selection: Binding(get: { model.engineChoice }, set: { model.selectEngine($0) }))
+                .disabled(!model.canChangeMode)
             Text(model.hasMeeting ? "会议结束后可更改引擎。" : model.engineChoice == .automatic ? "根据这台 Mac 上的语言资源自动选择，全程在本机翻译。" : model.mode.detail)
                 .font(.system(size: 12)).foregroundStyle(.secondary).lineSpacing(3)
-            if model.mode.isLocal {
-                ReadinessRow(icon: "desktopcomputer", title: model.mode.label,
-                             detail: model.localModelsReady ? "已就绪" : "请先准备语言资源。", ready: model.localModelsReady)
-                if !model.cohereInstalled && model.engineChoice != .apple {
-                    Text("缺少" + model.missingNanoResources.joined(separator: "、") + "。请检查 Nano 资源目录和 MLX 环境。")
-                        .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    HStack {
-                        Button("打开资源目录") {
-                            try? FileManager.default.createDirectory(at: CohereWorker.root, withIntermediateDirectories: true)
-                            NSWorkspace.shared.open(CohereWorker.root)
-                        }
-                        Button("重新检查") {
-                            if #available(macOS 26.4, *) { Task { await model.refreshLocalModels() } }
-                        }
-                    }.disabled(!model.canChangeMode)
-                }
-                if !model.localModelsReady {
-                    Button("准备语言资源…") { model.onSetup?() }.disabled(!model.canChangeMode || model.shield)
-                }
-            } else { ConnectionSettings(model: model, access: model.access) }
+            ReadinessRow(icon: "desktopcomputer", title: model.mode.label,
+                         detail: model.localModelsReady ? "已就绪" : "请先准备语言资源。", ready: model.localModelsReady)
+            if !model.cohereInstalled && model.engineChoice != .apple {
+                Text("缺少" + model.missingNanoResources.joined(separator: "、") + "。请检查 Nano 资源目录和 MLX 环境。")
+                    .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button("打开资源目录") {
+                        try? FileManager.default.createDirectory(at: CohereWorker.root, withIntermediateDirectories: true)
+                        NSWorkspace.shared.open(CohereWorker.root)
+                    }
+                    Button("重新检查") { Task { await model.refreshLocalModels() } }
+                }.disabled(!model.canChangeMode)
+            }
+            if !model.localModelsReady {
+                Button("准备语言资源…") { model.onSetup?() }.disabled(!model.canChangeMode || model.shield)
+            }
         }
     }
     private var about:some View {

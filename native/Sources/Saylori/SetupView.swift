@@ -5,26 +5,18 @@ struct SetupView: View {
     @ObservedObject var setup: SetupCoordinator
     @ObservedObject var model: SessionModel
     @State private var playAfterPreparation = false
-    private var local: Bool { model.mode.isLocal }
-    private var ready: Bool { local ? model.localModelsReady : model.configured }
-    private var unsupported: Bool {
-        if #available(macOS 26.4, *) { return false }
-        return local
-    }
+    private var ready: Bool { model.localModelsReady }
     private var missingRuntime: Bool { model.mode.isCohere && !model.cohereInstalled }
-    private var checking: Bool { !model.checkedModels && local }
-    private var needsSettings: Bool { unsupported || missingRuntime || (!local && !ready) }
+    private var checking: Bool { !model.checkedModels }
     private var languageDetail: String {
         if checking { return "正在检查这台 Mac 上的语言资源…" }
-        if unsupported { return "本机翻译需要 macOS 26.4 或更高版本。" }
         if missingRuntime { return "所选语音资源不可用。请在高级设置选择「自动」。" }
-        if !local { return "云端测试会上传系统声音，按用量计费。" }
         if !model.localModelNotice.isEmpty && !ready { return model.localModelNotice }
         if ready { return model.mode.isCohere ? "英文翻译成中文，中文发言保留原文。" : "已准备好在这台 Mac 上将英语翻译成中文。" }
         return "需要下载语言资源。下载由 macOS 管理。"
     }
     private var action: String {
-        if needsSettings { return "打开高级设置" }
+        if missingRuntime { return "打开高级设置" }
         if !ready { return "准备语言资源并试播" }
         return setup.samplePassed ? "再试一次" : "播放英语并试用字幕"
     }
@@ -43,7 +35,7 @@ struct SetupView: View {
                     if setup.runningFromReadOnlyVolume {
                         Label("请先将 TalkFloat 拖到「应用程序」再打开。", systemImage: "externaldrive")
                     }
-                    ReadinessRow(icon: local ? "desktopcomputer" : "cloud", title: local ? "本机翻译" : "云端翻译",
+                    ReadinessRow(icon: "desktopcomputer", title: "本机翻译",
                                  detail: languageDetail, ready: ready, state: checking ? "检查中" : nil)
                     Divider()
                     ReadinessRow(icon: "speaker.wave.2", title: "会议声音",
@@ -79,7 +71,7 @@ struct SetupView: View {
                     Spacer()
                     Button(setup.samplePassed ? "开始使用" : action) {
                         if setup.samplePassed { setup.finish() }
-                        else if needsSettings { model.openSettings(section: .connection) }
+                        else if missingRuntime { model.openSettings(section: .connection) }
                         else if !ready { playAfterPreparation = true; setup.prepareModels() }
                         else { setup.runSample() }
                     }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)

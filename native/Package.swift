@@ -1,6 +1,6 @@
 // swift-tools-version: 6.0
 import PackageDescription
-let package = Package(name: "TalkFloat", platforms: [.macOS("14.2")], products: [
+let package = Package(name: "TalkFloat", platforms: [.macOS("26.4")], products: [
     .executable(name: "TalkFloat", targets: ["TalkFloat"]),
     .executable(name: "SayloriCheck", targets: ["SayloriCheck"])
 ], dependencies: [

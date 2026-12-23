@@ -24,6 +24,6 @@ public struct MicrophonePacketProcessor:Sendable {
         let pass=gate.shouldPass(packet.data,upcoming:pending.map(\.data))
         // AEC must keep learning even while the level gate is closed.
         let processed=transform(packet)
-        return pass ? processed:AudioPacket(data:Data(count:processed.data.count),queuedAt:processed.queuedAt)
+        return pass ? processed:AudioPacket(data:Data(count:processed.data.count),queuedAt:processed.queuedAt,position:processed.position)
     }
 }

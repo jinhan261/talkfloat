@@ -27,7 +27,7 @@ python3 scripts/meeting_eval.py validate
 
 ## 运行同一套标准
 
-先正常结束并退出 TalkFloat；运行器发现已有实例会拒绝启动。关闭其他系统音频，维持相同输出设备和系统设置。默认关闭麦克风，不读取私人会议录音，不改变系统音量、代理或用户凭据。测试样本会出声，也会像既有集成测试一样产生正常 Markdown 记录；测试证据另外保留到指定目录。
+先正常结束并退出 TalkFloat；运行器发现已有实例会拒绝启动。关闭其他系统音频，维持相同输出设备和系统设置。默认关闭麦克风，不读取私人会议录音，不改变系统音量或代理。测试样本会出声，也会像既有集成测试一样产生正常 Markdown 记录；测试证据另外保留到指定目录。
 
 ```sh
 python3 scripts/meeting_eval.py run docs/meeting-eval-runs/baseline-local \
@@ -45,7 +45,7 @@ python3 scripts/meeting_eval.py run docs/meeting-eval-runs/candidate-local \
 
 有外置配置／提示词文件时加 `--config PATH` 记录其 SHA256；只记录文件名和哈希，不复制可能含凭据的内容；此参数不会替 App 加载配置，须先让候选 App 实际采用该配置。目前 Apple 引擎没有通用聊天提示词入口，Apple 模型精确修订未公开；系统版本是必要的比较元数据。
 
-豆包可以用同样脚本，但必须显式选择 `--engine doubao --accept-cloud-cost`；它会把这些公开音频发送到已配置的服务并产生用量。评测关闭本地快速预览，测纯云端结果；不能把结果解读为日常混合预览的首屏体验。本轮默认不调用豆包。
+2026-12-23 起 App 不再包含豆包引擎，脚本只接受 `local` 和 `cohere-nano`。协议中的 `cloud_preview: false` 保留，方便与早先的本机结果比较。
 
 ## 质量评分：先看事实，再看速度
 
@@ -84,4 +84,4 @@ python3 scripts/meeting_eval.py compare \
 python3 -B -m unittest discover -s scripts/tests -p 'test_meeting_eval.py' -v
 ```
 
-覆盖样本哈希、固定分母、未审阅、错误证据、参考篡改、存档失败、云端分段增量、固定播放时钟、漏测和比较约束。没有替换原有 Swift 单元测试或生命周期测试。
+覆盖样本哈希、固定分母、未审阅、错误证据、参考篡改、存档失败、固定播放时钟、漏测和比较约束。没有替换原有 Swift 单元测试或生命周期测试。

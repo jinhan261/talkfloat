@@ -5,7 +5,7 @@ import AVFoundation
     static func copy(model:SessionModel){
         let bundle=Bundle.main
         let lines=[
-            "TalkFloat diagnostics (no audio, transcript, credentials or file paths)",
+            "TalkFloat diagnostics (no audio, transcript or file paths)",
             "Version: \(bundle.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "unknown") (\(bundle.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "unknown"))",
             "macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)",
             "Engine: \(model.mode.rawValue)","State: \(model.phase.rawValue)",
@@ -44,9 +44,6 @@ struct RecoveryAdvice {
         }
         if message.contains("权限") || message.contains("授权") || message.contains("采音") || message.contains("音频") || message.contains("音源"){
             return .init(title:"需要检查声音输入",detail:"检测系统声音，或查看仅系统录音权限。",action:.setup)
-        }
-        if message.contains("凭据") || message.contains("Token") || message.contains("API") || message.contains("401") || message.contains("403"){
-            return .init(title:"翻译连接需要处理",detail:"检查豆包凭据与服务状态后重试。",action:.connection)
         }
         return .init(title:"翻译已停止",detail:"确认声音来源后重新开始。如仍有问题，请打开声音测试。",action:.retry)
     }

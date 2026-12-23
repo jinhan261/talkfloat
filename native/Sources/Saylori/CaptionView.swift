@@ -9,7 +9,7 @@ struct CaptionView: View {
     private var ink: Color { model.captionStyle.foreground }
     private var reviewing: Bool { model.reviewing != nil }
     private var compact: Bool { model.compact }
-    private var current: CaptionSegment? { model.reviewing?.first ?? model.displayCurrent }
+    private var current: CaptionSegment? { model.previewing ? nil : model.reviewing?.first ?? model.displayCurrent }
     private var inMeeting: Bool { model.phase == .live || model.phase == .paused }
     private var origin: AudioOrigin { current?.audioOrigin ?? .system }
     private var currentText: String {
@@ -26,18 +26,19 @@ struct CaptionView: View {
         if model.phase == .paused { return model.pauseNote.isEmpty ? "已暂停" : "已自动暂停" }
         if model.recovering { return "正在恢复" }
         if model.phase != .live { return model.phase.rawValue }
+        if current?.checkSource == true { return "请核对原文" }
         if model.captionDelay > 0 { return "字幕延迟约 \(model.captionDelay) 秒" }
         if (model.hint == .silent || model.hint == .blocked) && current != nil { return "暂无声音" }
         if (model.hint == .quiet || model.hint == .awaitingSpeech) && current != nil { return "等待发言" }
-        if model.hint == .translating && current?.hasReadableTranslation != true { return "正在翻译" }
-        if current?.translationFinal == false { return "生成中" }
+        if let current, !current.hasReadableTranslation { return current.sourceFinal ? "正在翻译" : "正在听写" }
+        if current?.translationFinal == false { return "译文预览" }
         return ""
     }
     private var quiet: Bool { (!hovering || model.clickThrough) && !model.previewing && !reviewing }
     // The chosen size applies to the whole window, with a floor for legibility.
     private var scale: CGFloat { CGFloat(model.fontSize) / 30 }
     private var currentSize: CGFloat { CGFloat(model.fontSize) * (compact ? 0.86 : 1) }
-    private var sourceSize: CGFloat { max(12, (compact ? 13 : 15) * scale) }
+    private var sourceSize: CGFloat { max(13, (compact ? 14 : 16) * scale) }
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 4 : 10) {
             if model.justEnded { ended } else { toolbar }
@@ -67,10 +68,17 @@ struct CaptionView: View {
             ViewThatFits(in: .vertical) {
                 currentTurn(withSource: true)
                 currentTurn(withSource: false)
-                ScrollView(.vertical) { currentTurn(withSource: false) }
-                    .defaultScrollAnchor(.bottom).id(current?.id)
-                    // An earlier line leaves softly instead of being cut in half.
-                    .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.32)], startPoint: .top, endPoint: .bottom))
+                GeometryReader { bounds in
+                    // Only when the full-size translation overflows. Allow two
+                    // complete lines even in the shortest compact window.
+                    let size = min(currentSize, max(20, (bounds.size.height - 4) / 2.55))
+                    ScrollView(.vertical) {
+                        Text(styledText).font(.system(size: size, weight: .medium)).lineSpacing(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }.defaultScrollAnchor(.bottom).id(current?.id)
+                        .mask(LinearGradient(stops: [.init(color: .black.opacity(0.4), location: 0), .init(color: .black, location: 0.18)], startPoint: .top, endPoint: .bottom))
+                }
             }
         } else {
             ViewThatFits(in: .vertical) {
@@ -114,11 +122,15 @@ struct CaptionView: View {
         HStack(spacing: 3) {
             if reviewing {
                 Button { model.backToLive() } label: {
-                    Label(returnTitle, systemImage: "arrow.up.to.line")
+                    ViewThatFits(in: .horizontal) {
+                        Label(returnTitle, systemImage: "arrow.up.to.line").fixedSize()
+                        Text(model.phase == .paused ? "返回最新" : "回到实时").fixedSize()
+                    }
+                        .accessibilityLabel(returnTitle)
                         .font(.system(size: 12, weight: .semibold)).monospacedDigit()
                         .padding(.horizontal, 8).frame(height: 26)
                         .background(ink.opacity(0.12), in: Capsule())
-                }.buttonStyle(.plain).fixedSize()
+                }.buttonStyle(.plain).lineLimit(1)
             } else {
                 Image(systemName: model.previewing ? "waveform" : origin.icon)
                     .font(.system(size: 11, weight: .medium)).foregroundStyle(tint(origin)).frame(width: 16)
@@ -126,11 +138,25 @@ struct CaptionView: View {
                     Text(origin.meetingLabel).font(.system(size: 11, weight: .medium)).foregroundStyle(tint(origin)).fixedSize()
                 }
                 if !status.isEmpty {
-                    Text(status).font(.system(size: 11)).foregroundStyle(ink.opacity(0.72)).lineLimit(1).padding(.leading, 3)
+                    if current?.checkSource == true {
+                        Image(systemName: "exclamationmark.circle").font(.system(size: 12)).foregroundStyle(tint(.microphone))
+                            .help("译文中的数字或时间可能与原文不符")
+                    }
+                    Text(status).font(.system(size: 11.5, weight: .medium)).foregroundStyle(ink.opacity(0.82)).lineLimit(1).padding(.leading, 3)
                 }
                 if !model.previewing && model.microphoneReady && origin != .microphone {
                     Image(systemName: "mic.fill").foregroundStyle(tint(.microphone)).font(.system(size: 11))
                         .help("正在同时收听麦克风").accessibilityLabel("正在同时收听麦克风")
+                }
+                if !model.previewing, let trouble = model.microphoneTrouble {
+                    let title = trouble == .recovering ? "麦克风恢复中" : "麦克风已断开"
+                    // The narrowest window has room for the symbol only.
+                    ViewThatFits(in: .horizontal) {
+                        Label(title, systemImage: "mic.slash.fill").fixedSize()
+                        Image(systemName: "mic.slash.fill")
+                    }.font(.system(size: 11.5, weight: .medium)).foregroundStyle(tint(.microphone)).padding(.leading, 3)
+                        .accessibilityElement(children: .ignore).accessibilityLabel(title)
+                        .help(trouble == .recovering ? "正在重新连接麦克风，会议声音仍在翻译。" : "会议声音仍在翻译。请从菜单栏重新打开麦克风。")
                 }
                 if model.clickThrough {
                     Text("点击穿透 · 在菜单栏关闭").font(.system(size: 11)).foregroundStyle(ink.opacity(0.72)).lineLimit(1).padding(.leading, 3)
@@ -157,6 +183,12 @@ struct CaptionView: View {
                 Button("回看本次会议") { model.reviewHistory() }
                 Divider()
             }
+            Toggle("显示原文", isOn: $model.showSource)
+            if let current, !model.previewing {
+                Button("复制原文") { copy(current.source) }.disabled(current.source.isEmpty)
+                Button("复制译文") { copy(current.translation) }.disabled(!current.hasReadableTranslation)
+            }
+            Divider()
             Button(compact ? "展开字幕" : "精简字幕") {
                 model.backToLive()
                 model.compact.toggle()
@@ -165,10 +197,11 @@ struct CaptionView: View {
             if inMeeting { Button("允许点击穿透") { model.setClickThrough(true) } }
             Divider()
             Button("字幕设置…") { model.openSettings() }
+            Button("会议术语…") { model.openSettings(section: .glossary) }
         } label: {
             Image(systemName: "ellipsis").font(.system(size: 11, weight: .medium)).frame(width: 28, height: 28)
         }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .opacity(quiet ? 0 : 0.75).help("更多").accessibilityLabel("更多字幕操作")
+            .opacity(quiet ? 0.65 : 0.90).help("更多").accessibilityLabel("更多字幕操作")
     }
 
     /// Words which may still change are lighter, so the eye knows where to read.
@@ -178,15 +211,15 @@ struct CaptionView: View {
         guard !model.previewing, !reviewing, let current, current.hasReadableTranslation, !current.translationFinal,
               let stable = model.captionWindow.stableCharacters, stable < currentText.count else { return text }
         let start = text.index(text.startIndex, offsetByCharacters: stable)
-        text[start...].foregroundColor = ink.opacity(0.72)
+        text[start...].foregroundColor = ink.opacity(0.82)
         return text
     }
 
     private func currentTurn(withSource: Bool) -> some View {
         VStack(alignment: .leading, spacing: compact ? 5 : 8) {
             Text(styledText).font(.system(size: currentSize, weight: .medium)).lineSpacing(compact ? 2 : 4)
-            if withSource && model.showSource && !source.isEmpty && source != currentText && (model.previewing || current?.hasReadableTranslation == true) {
-                Text(source).font(.system(size: sourceSize)).lineSpacing(3).foregroundStyle(ink.opacity(0.76))
+            if withSource && (model.showSource || current?.checkSource == true) && !source.isEmpty && source != currentText && (model.previewing || current?.hasReadableTranslation == true) {
+                Text(source).font(.system(size: sourceSize)).lineSpacing(3).foregroundStyle(ink.opacity(0.82))
             }
         }.lineLimit(nil).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -197,8 +230,8 @@ struct CaptionView: View {
             HStack {
                 Text(reviewing ? (model.phase == .paused ? "回看中 · 已暂停" : "回看中 · 新发言仍在接收") : "最近发言")
                 Spacer()
-                Text(model.previewing ? "示例内容" : model.offRecord ? "不保存文字" : "自动保存文字")
-            }.font(.system(size: 11, weight: .medium)).foregroundStyle(ink.opacity(0.68))
+                Text(model.previewing ? "示例内容" : model.offRecord ? "不保存文字" : !model.archiveError.isEmpty ? "保存失败" : "自动保存文字")
+            }.font(.system(size: 11.5, weight: .medium)).foregroundStyle(ink.opacity(0.76))
         }.fixedSize(horizontal: false, vertical: true)
     }
 
@@ -212,7 +245,7 @@ struct CaptionView: View {
                 Text("之前的发言会显示在这里。").font(.system(size: 13)).foregroundStyle(ink.opacity(0.65))
             } else {
                 ForEach(history) { item in
-                    contextRow(item.source, item.translation, item.audioOrigin, dual)
+                    contextRow(item.source, item.translation, item.audioOrigin, dual, item.checkSource == true)
                         .contextMenu {
                             Button("复制译文") { copy(item.translation) }.disabled(item.translation.isEmpty)
                             Button("复制原文") { copy(item.source) }.disabled(item.source.isEmpty)
@@ -222,12 +255,16 @@ struct CaptionView: View {
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func contextRow(_ english: String, _ chinese: String, _ origin: AudioOrigin, _ dual: Bool) -> some View {
+    private func contextRow(_ english: String, _ chinese: String, _ origin: AudioOrigin, _ dual: Bool, _ checkSource: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             if dual { Label(origin.meetingLabel, systemImage: origin.icon).font(.system(size: 11, weight: .medium)).foregroundStyle(tint(origin)) }
+            if checkSource {
+                Label("请核对原文", systemImage: "exclamationmark.circle")
+                    .font(.system(size: 11.5, weight: .medium)).foregroundStyle(tint(.microphone))
+            }
             Text(chinese.isEmpty ? english : chinese).font(.system(size: max(14, 16 * scale))).lineSpacing(3).foregroundStyle(ink.opacity(0.9))
-            if model.showSource && !english.isEmpty && !chinese.isEmpty && english != chinese {
-                Text(english).font(.system(size: max(12, 13 * scale))).lineSpacing(2).foregroundStyle(ink.opacity(0.72))
+            if (model.showSource || checkSource) && !english.isEmpty && !chinese.isEmpty && english != chinese {
+                Text(english).font(.system(size: max(13, 14 * scale))).lineSpacing(2).foregroundStyle(ink.opacity(0.78))
             }
         }.fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
     }

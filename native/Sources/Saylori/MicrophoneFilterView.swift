@@ -12,7 +12,6 @@ struct MicrophoneSection:View {
         switch model.mode {
         case .local: return "只识别我说的英语，不支持中文"
         case .cohereNano: return "支持我说的英语和中文"
-        case .doubao: return "也会翻译我说的英语"
         }
     }
     var body:some View {
@@ -21,7 +20,7 @@ struct MicrophoneSection:View {
                 InputGlyph(symbol:"mic",enabled:model.microphoneEnabled,tint:Brand.microphone)
                 VStack(alignment:.leading,spacing:4){
                     Text("同时收听麦克风").font(.system(size:12,weight:.medium))
-                    Text(model.microphoneEnabled ? (model.microphoneBusy ? "正在连接…":model.microphoneDevice):languages)
+                    Text(model.microphoneEnabled ? (model.microphoneTrouble == .recovering ? "正在恢复…":model.microphoneBusy ? "正在连接…":model.microphoneDevice):languages)
                         .font(.system(size:11)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength:4)

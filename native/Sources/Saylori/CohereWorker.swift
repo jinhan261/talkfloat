@@ -1,4 +1,5 @@
 import Foundation
+import SayloriCore
 
 /// Only Nano failures qualify for automatic on-device fallback at startup.
 struct CohereError: LocalizedError, Sendable {
@@ -46,7 +47,8 @@ actor CohereWorker {
     private struct Request: Encodable, Sendable {
         let id: String
         let op: String
-        let data: Data?
+        var origin: String?
+        var data: Data?
     }
     typealias Channel = AsyncThrowingStream<Reply, Error>
     private var channels: [String: Channel.Continuation] = [:]
@@ -84,7 +86,7 @@ actor CohereWorker {
         shutdown()
     }
 
-    func open(_ id: String) throws -> Channel {
+    func open(_ id: String, origin: AudioOrigin) throws -> Channel {
         try Task.checkCancellation()
         retire?.cancel()
         retire = nil
@@ -95,7 +97,7 @@ actor CohereWorker {
         }
         channels[id] = pair.continuation
         do {
-            try send(id, operation: "open")
+            try send(id, operation: "open", origin: origin)
             return pair.stream
         } catch {
             // The worker never received this open, so no cancel is needed.
@@ -105,9 +107,9 @@ actor CohereWorker {
         }
     }
 
-    func send(_ id: String, operation: String, audio: Data? = nil) throws {
+    func send(_ id: String, operation: String, audio: Data? = nil, origin: AudioOrigin? = nil) throws {
         guard channels[id] != nil, let writer, operation != "pcm" || queuedAudio < Self.maxAudioPackets,
-              case .enqueued = writer.yield(Request(id: id, op: operation, data: audio)) else {
+              case .enqueued = writer.yield(Request(id: id, op: operation, origin: origin?.rawValue, data: audio)) else {
             throw CohereError("Cohere 处理积压或已停止。请结束后重新开始。")
         }
         if operation == "pcm" { queuedAudio += 1 }
@@ -127,7 +129,7 @@ actor CohereWorker {
     // The control message must follow the corresponding open in FIFO order.
     private func flushCancels() {
         while let id = pendingCancels.first, let writer,
-              case .enqueued = writer.yield(Request(id: id, op: "cancel", data: nil)) {
+              case .enqueued = writer.yield(Request(id: id, op: "cancel")) {
             pendingCancels.remove(id)
         }
     }

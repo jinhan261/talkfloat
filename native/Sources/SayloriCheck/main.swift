@@ -23,11 +23,5 @@ import SayloriCore
     }
     print("TalkFloat native diagnostics")
     print("Audio processes: \(CoreAudioTap.processIDs().count)")
-    print("Stored credentials: \((try? Keychain.load())?.isValid == true ? "configured":"not configured")")
-    if CommandLine.arguments.contains("--connection"),let credentials=try? Keychain.load(){
-        let client=ASTClient()
-        do{try await client.connect(credentials);print("AST SessionStarted: OK");print("Graceful finish: \(await client.finish())")}
-        catch{print("AST error: \(error.localizedDescription)");exit(1)}
-    }
  }
 }

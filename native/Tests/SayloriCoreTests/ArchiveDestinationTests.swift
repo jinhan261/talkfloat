@@ -81,6 +81,37 @@ final class ArchiveDestinationTests:XCTestCase {
         }
     }
 
+    func testRecoveryKeepsReplacedOriginalAndRetainsPrivateCheckpoint() async throws {
+        let (root, folder, recovery) = try folders()
+        let value = record()
+        let saved = try await TranscriptStore(directory: folder, recoveryDirectory: recovery).save(value)
+        let target = try XCTUnwrap(saved)
+        let checkpoint = recovery.appendingPathComponent(value.id.uuidString + ".plist")
+        let snapshot = try Data(contentsOf: checkpoint)
+        let restarted = TranscriptStore(directory: folder, recoveryDirectory: recovery)
+        var other = value
+        other.sourceName = "Different audio source"
+        for replacement in ["Unrelated note", other.markdown] {
+            try Data(replacement.utf8).write(to: target, options: .atomic)
+            do { try await restarted.recoverInterrupted(); XCTFail("Replaced original must survive recovery") }
+            catch { XCTAssertEqual((error as? CocoaError)?.code, .fileWriteFileExists) }
+            XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), replacement)
+            XCTAssertEqual(try Data(contentsOf: checkpoint), snapshot)
+        }
+        let document = root.appendingPathComponent("Copy.md")
+        try Data(value.markdown.utf8).write(to: document)
+        try FileManager.default.removeItem(at: target)
+        try FileManager.default.createSymbolicLink(at: target, withDestinationURL: document)
+        do { try await restarted.recoverInterrupted(); XCTFail("Must not follow symlink") }
+        catch { XCTAssertEqual((error as? CocoaError)?.code, .fileWriteFileExists) }
+        XCTAssertTrue(try target.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == true)
+        XCTAssertEqual(try Data(contentsOf: checkpoint), snapshot)
+        try FileManager.default.removeItem(at: target)
+        try await restarted.recoverInterrupted()
+        XCTAssertTrue(try String(contentsOf: target, encoding: .utf8).contains("已恢复"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: checkpoint.path))
+    }
+
     func testSearchReusesSnapshotUntilRefreshOrFolderChange() async throws {
         let (root, folder, recovery) = try folders()
         let store = TranscriptStore(directory: folder, recoveryDirectory: recovery)

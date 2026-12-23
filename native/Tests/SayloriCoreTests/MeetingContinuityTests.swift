@@ -14,6 +14,32 @@ final class MeetingContinuityTests: XCTestCase {
         XCTAssertEqual(budget.attempts, 1)
     }
 
+    func testInterruptionKeepsItsStartAndClosesOnItsOwnChannel() {
+        var record = MeetingRecord(sourceName: "Chrome")
+        record.openInterruption(.microphone, reason: "设备断开", at: start)
+        record.openInterruption(.microphone, reason: "第二次尝试", at: start.addingTimeInterval(5))
+        XCTAssertFalse(record.closeInterruption(.system, at: start.addingTimeInterval(6)))
+        XCTAssertTrue(record.markdown.contains("未恢复"))
+        XCTAssertTrue(record.closeInterruption(.microphone, at: start.addingTimeInterval(9)))
+        XCTAssertEqual(record.interruptions?.map(\.reason), ["设备断开"])
+        XCTAssertEqual(record.interruptions?.first?.endedAt, start.addingTimeInterval(9))
+        XCTAssertFalse(record.markdown.contains("未恢复"))
+    }
+
+    func testMissingAudioIsMarkedAndNearbyGapsShareOneEntry() throws {
+        var record = MeetingRecord(sourceName: "Chrome")
+        record.addMissingAudio(.system, seconds: 3, until: start)
+        record.addMissingAudio(.system, seconds: 2, until: start.addingTimeInterval(20))
+        record.addMissingAudio(.microphone, seconds: 1, until: start.addingTimeInterval(20))
+        record.addMissingAudio(.system, seconds: 4, until: start.addingTimeInterval(200))
+        XCTAssertEqual(record.interruptions?.map(\.missingSeconds), [5, 1, 4])
+        XCTAssertTrue(record.markdown.contains("电脑繁忙，部分声音未识别（约 5 秒）"))
+        XCTAssertFalse(record.markdown.contains("未恢复"))
+        // Records saved by earlier versions have no such value.
+        let old = Data(#"{"startedAt":0,"origin":"system","reason":"暂时中断"}"#.utf8)
+        XCTAssertNil(try JSONDecoder().decode(MeetingInterruption.self, from: old).missingSeconds)
+    }
+
     func testSilencePausesAfterTenMinutesWithoutSpeech() {
         func reason(_ seconds: TimeInterval, speech: TimeInterval? = nil, gone: TimeInterval? = nil) -> IdlePolicy.Reason? {
             IdlePolicy.pauseReason(now: start.addingTimeInterval(seconds), started: start,

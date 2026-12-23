@@ -1,5 +1,6 @@
 """Offline TalkFloat ASR. One MLX worker, independent clocks per audio stream."""
 import base64
+from collections import deque
 import json
 import os
 from pathlib import Path
@@ -21,13 +22,43 @@ def emit(stream, event, **fields):
           file=replies, flush=True)
 
 
+# A dot after one of these does not end a sentence.
+abbreviations = {
+    "mr.", "mrs.", "ms.", "dr.", "prof.", "st.", "jr.", "sr.",
+    "gen.", "sen.", "rep.", "gov.", "capt.", "lt.", "sgt.", "rev.",
+    "vs.", "inc.", "ltd.", "corp.", "co.", "no.", "dept.", "approx.", "etc.",
+    "u.s.", "u.k.", "e.g.", "i.e.", "a.m.", "p.m.",
+}
+
+
+def sentence_end(words):
+    """Index of the last word of the newest sentence that is clearly over.
+
+    Three more words must follow. The recognizer often puts a full stop after
+    an unfinished sentence and takes it back as soon as it hears more.
+    """
+    for index in range(len(words) - 4, -1, -1):
+        word, following = words[index], words[index + 1]
+        initial = len(word) == 2 and word[0].isupper()
+        if (word[-1] in ".?!" and not initial and word.lower() not in abbreviations
+                and (following[0].isupper() or following[0].isdigit())):
+            return index
+    return None
+
+
 class Utterance:
     # 16 kHz signed PCM. Pre-roll protects the first consonant after a pause.
     frame = 640
     pre_roll = 240 * 32
+    floor = 100 ** 2
 
-    def __init__(self, stream, model):
+    def __init__(self, stream, model, origin=None):
         self.stream = stream
+        # Meeting sound is digital and can be very quiet, for example when the
+        # volume inside a player is almost at zero. A microphone keeps the
+        # fixed floor, or the rest of the loudspeaker sound becomes captions.
+        self.adaptive = origin == "system"
+        self.room = deque(maxlen=100)  # last 2 s, kept across utterances
         # Replaced by serve. Previews are skipped while audio is waiting.
         self.behind = lambda: False
         self.model = model
@@ -35,22 +66,29 @@ class Utterance:
         # MLX accepts one language hint, not a list. Keep the last hint on
         # this channel only. Both prompts can still produce code-switched text.
         self.language = "en"
+        self.peak = 0.0
         self.reset()
 
     def reset(self):
         self.audio = bytearray()
         self.speech = 0
-        self.silence = 0
-        self.next_preview = 800
+        self.loudest = 0.0
+        self.quiet = 0
+        self.next_preview = 560
         self.previous = ""
+        self.recent_power = deque(maxlen=60)  # last 1.2 s of 20 ms frames
 
     def decode(self, final):
         import numpy as np
         import mlx.core as mx
 
         samples = np.frombuffer(self.audio, dtype="<i2").astype(np.float32) / 32768
+        # Word times cost extra. Only a sentence end that was already there in
+        # the last result needs them.
+        earlier = self.previous.split()
+        timed = not final and sentence_end(earlier) is not None
         result = self.model.generate(samples, sample_rate=16000, language=self.language,
-                                     transcript_mode="verbatim", word_timestamps=False,
+                                     transcript_mode="verbatim", word_timestamps=timed,
                                      max_tokens=min(400, 48 + len(samples) // 520))
         mx.synchronize()
         text = result.text.strip()
@@ -69,15 +107,62 @@ class Utterance:
             self.language = "zh"
         elif latin > 4 * han:
             self.language = "en"
+        # Faint noise often looks like a lone "Yeah." until its end is known.
+        if not final and self.loudest <= self.floor and han < 3 and len(text.split()) < 3:
+            return
+        if timed:
+            text = self.commit(text, earlier, result.segments or [])
+            timing["start"] = (self.offset - len(self.audio)) // 32
         if not final and text == self.previous:
             return
         self.previous = text
         emit(self.stream, "final" if final else "preview", text=text, **timing)
 
+    def commit(self, text, earlier, segments):
+        """Finish the sentences that two results in a row agree on, so people who
+        speak without a pause are not cut in the middle of one. Returns the rest."""
+        words = text.split()
+        last = sentence_end(words)
+        if last is None or words[:last + 1] != earlier[:last + 1]:
+            return text
+        times = [word for segment in segments for word in segment.get("words", [])]
+        if len(times) != len(words):
+            return text
+        cut = int((times[last]["end"] + times[last + 1]["start"]) / 2 * 16000) * 2
+        if not 0 < cut < len(self.audio):
+            return text
+        start = self.offset - len(self.audio)
+        emit(self.stream, "final", text=" ".join(words[:last + 1]),
+             start=start // 32, end=(start + cut) // 32)
+        del self.audio[:cut]
+        self.speech = min(self.speech, len(self.audio))
+        self.previous = ""
+        return " ".join(words[last + 1:])
+
     def finish(self):
         if self.speech >= 120 * 32:
             self.decode(True)
         self.reset()
+
+    def split_at_limit(self):
+        # When a speaker does not pause, cut at the quietest 80 ms in
+        # the last 1.2 s. Re-feed the suffix once on the original clock.
+        frames = list(self.recent_power)
+        if len(frames) < 4:
+            self.finish()
+            return
+        cut = min(range(len(frames) - 4, -1, -1),
+                  key=lambda i: sum(v for v, _ in frames[i:i + 4]))
+        energy = sum(v for v, _ in frames[cut:cut + 4])
+        if energy >= sum(v for v, _ in frames) * 2 / len(frames):
+            self.finish()
+            return
+        trailing = sum(n for _, n in frames[cut + 2:])
+        suffix = self.audio[-trailing:]
+        del self.audio[-trailing:]
+        self.offset -= trailing
+        self.finish()
+        self.feed(suffix)
 
     def feed(self, packet):
         import numpy as np
@@ -85,28 +170,50 @@ class Utterance:
         for index in range(0, len(packet), self.frame):
             part = packet[index:index + self.frame]
             samples = np.frombuffer(part, dtype="<i2").astype(np.float32)
-            voiced = np.dot(samples, samples) > 100 ** 2 * len(samples)
+            power = float(np.dot(samples, samples)) / len(samples)
+            # The room tone in a compressed call can exceed the fixed gate.
+            # Track each stream independently and limit the effect of a click.
+            self.peak = max(self.peak * 0.99, min(power, 2400 ** 2))
+            floor = self.floor
+            if self.adaptive:
+                # Quiet speech rises well above the quietest moment nearby. A
+                # steady hum does not, however loud it is.
+                self.room.append(power)
+                floor = min(floor, max(8 ** 2, 9 * min(self.room)))
+            gate = max(floor, self.peak / 64)
+            voiced = power > gate
+            self.recent_power.append((power, len(part)))
+            # Very short fluctuations over room tone need not reset a pause.
+            if not self.speech:
+                self.quiet = 0
+            elif not voiced:
+                self.quiet += len(part)
+            elif power < 2.5 * gate:
+                self.quiet = max(0, self.quiet - len(part))
+            else:
+                self.quiet = 0
             self.offset += len(part)
             self.audio.extend(part)
             if voiced:
                 self.speech += len(part)
-                self.silence = 0
-            else:
-                self.silence += len(part)
+                self.loudest = max(self.loudest, power)
             if not self.speech:
                 del self.audio[:-self.pre_roll]
                 continue
             duration = len(self.audio) // 32
             # Bound decoding cost during continuous speech. Prefer a short pause
             # near the limit, even when it is too short for a normal endpoint.
-            if self.silence >= 480 * 32 or duration >= 12000 or (
-                    duration >= 8000 and self.silence >= 160 * 32):
+            pause_ms = 220 if duration >= 15000 else 300 if duration >= 12000 else 560
+            if self.quiet >= pause_ms * 32:
                 self.finish()
+            elif duration >= 18000:
+                self.split_at_limit()
             elif duration >= self.next_preview and self.speech >= 220 * 32 and voiced:
                 # Finals always run. Skipping a preview is how a slow Mac catches up.
                 if not self.behind():
                     self.decode(False)
-                self.next_preview = duration + (640 if duration < 4000 else 800)
+                    duration = len(self.audio) // 32  # a finished sentence may be gone
+                self.next_preview = duration + (480 if duration < 4000 else 640)
 
 
 def load_nano(root, load, mx, np):
@@ -167,7 +274,7 @@ def serve(model, lines):
     for request in commands:
         key, op = request["id"], request["op"]
         if op == "open":
-            streams[key] = Utterance(key, model)
+            streams[key] = Utterance(key, model, request.get("origin"))
             streams[key].behind = commands.behind
             emit(key, "ready")
         elif op == "cancel":

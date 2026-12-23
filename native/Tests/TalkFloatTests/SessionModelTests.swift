@@ -20,6 +20,17 @@ private final class DeniedInput: MeetingInputCapture, @unchecked Sendable {
     func stop() async {}
 }
 
+private final class WorkingInput: MeetingInputCapture, @unchecked Sendable {
+    let channel = AsyncThrowingStream<AudioPacket, Error>.makeStream()
+    var frames: AsyncThrowingStream<AudioPacket, Error> { channel.stream }
+    var onLevel: ((Float) -> Void)?
+    var onDiagnostics: (([String: Double]) -> Void)?
+    var onDevice: ((String) -> Void)?
+    var onProcessingMode: ((Int) -> Void)?
+    func start() async throws {}
+    func stop() async { channel.continuation.finish() }
+}
+
 private actor StubEngine: TranslationEngine {
     nonisolated let sessionID = UUID().uuidString
     nonisolated let channel = AsyncThrowingStream<TranslationUpdate, Error>.makeStream()
@@ -39,7 +50,7 @@ private actor StubEngine: TranslationEngine {
         self.holdStart = holdStart
         self.failStart = failStart
     }
-    func start(_ credentials: Credentials) async throws {
+    func start() async throws {
         starts += 1
         if failStart { throw CocoaError(.fileReadUnknown) }
         if holdStart { for await _ in startGate.stream { break } }
@@ -90,7 +101,6 @@ private actor StubEngine: TranslationEngine {
         }
     }
     func testAudioKeepsMovingDuringUIStall() async throws {
-        guard #available(macOS 26.4, *) else { throw XCTSkip("Local translation requires 26.4") }
         let output = Output(), engine = StubEngine()
         let model = session(output, engine)
         try await waitUntil { model.phase == .live }
@@ -101,7 +111,6 @@ private actor StubEngine: TranslationEngine {
         XCTAssertTrue(model.resourcesReleased)
     }
     func testFailureRacingStopJoinsAbort() async throws {
-        guard #available(macOS 26.4, *) else { throw XCTSkip("Local translation requires 26.4") }
         let engine = StubEngine(holdAbort: true)
         let model = session(Output(), engine)
         try await waitUntil { model.phase == .live }
@@ -117,7 +126,6 @@ private actor StubEngine: TranslationEngine {
         XCTAssertTrue(model.resourcesReleased && !model.hasMeeting)
     }
     func testMicrophoneFailureAllowsRetryAndPauseRacingEnd() async throws {
-        guard #available(macOS 26.4, *) else { throw XCTSkip("Local translation requires 26.4") }
         let mic = StubEngine(), engine = StubEngine()
         let model = session(Output(), engine, mic: mic)
         try await waitUntil { !model.microphoneBusy && !model.microphoneNotice.isEmpty }
@@ -133,15 +141,133 @@ private actor StubEngine: TranslationEngine {
         XCTAssertTrue(model.resourcesReleased && !model.hasMeeting)
     }
     /// A new capture and engine for every connection, in the order given.
-    private func sequence(_ engines: [StubEngine]) -> SessionModel {
+    private func sequence(_ engines: [StubEngine], recoveryDelays: [TimeInterval] = RecoveryBudget.delays) -> SessionModel {
         var queue = engines
         let model = SessionModel(reviewOnly: true, systemInput: { Output() }, micInput: { DeniedInput() },
-                                 engineFactory: { _ in queue.count > 1 ? queue.removeFirst() : queue[0] })
+                                 engineFactory: { _ in queue.count > 1 ? queue.removeFirst() : queue[0] },
+                                 recoveryDelays: recoveryDelays)
         model.appleModelsReady = true
         model.setPrivacy(true)
         model.microphoneEnabled = false
         model.start()
         return model
+    }
+    func testExhaustedRecoveryPausesTheMeetingAndCanContinue() async throws {
+        let first = StubEngine(), last = StubEngine()
+        let model = sequence([first] + (0..<3).map { _ in StubEngine(failStart: true) } + [last], recoveryDelays: [0.01, 0.01, 0.01])
+        try await waitUntil { model.phase == .live }
+        say(model, "Before the failure.")
+        first.channel.continuation.finish(throwing: CocoaError(.fileReadUnknown))
+        try await waitUntil { model.phase == .paused }
+        XCTAssertTrue(model.hasMeeting && model.visible && model.resourcesReleased)
+        XCTAssertFalse(model.pauseNote.isEmpty)
+        XCTAssertFalse(model.notice.isEmpty)
+        model.start()
+        try await waitUntil { model.phase == .live }
+        XCTAssertTrue(model.pauseNote.isEmpty)
+        XCTAssertEqual(model.captions.segments.map(\.source), ["Before the failure."])
+        await model.stop()
+        XCTAssertTrue(model.resourcesReleased && !model.hasMeeting)
+    }
+    func testOldAudioIsLeftOutWithoutRestartingTheMeeting() async throws {
+        let output = Output(), engine = StubEngine()
+        let model = session(output, engine)
+        try await waitUntil { model.phase == .live }
+        let now = ProcessInfo.processInfo.systemUptime
+        func send(_ index: Int, age: Double) {
+            output.channel.continuation.yield(AudioPacket(data: Data(count: 2560), queuedAt: now - age, position: index * 2560))
+        }
+        send(0, age: 0)
+        // 1.5 seconds late is translated late. Three seconds late is left out.
+        send(1, age: 1.5)
+        for i in 2..<12 { send(i, age: 3) }
+        send(12, age: 0)
+        // Two packets, the silence and the packet after it.
+        try await waitUntil { await engine.packets == 4 }
+        try await waitUntil { model.notice.contains("约 1 秒会议声音未识别") }
+        XCTAssertEqual(model.phase, .live)
+        let starts = await engine.starts
+        XCTAssertEqual(starts, 1)
+        await model.stop()
+    }
+
+    // MARK: Microphone recovery
+
+    /// Saves a real record in a temporary folder, so its text can be checked.
+    private func microphoneSession(_ mics: [StubEngine], store: TranscriptStore, delays: [TimeInterval]) -> SessionModel {
+        var queue = mics
+        let system = StubEngine()
+        let model = SessionModel(reviewOnly: true, archiveStore: store, systemInput: { Output() }, micInput: { WorkingInput() },
+                                 engineFactory: { $0 == .system ? system : queue.count > 1 ? queue.removeFirst() : queue[0] },
+                                 recoveryDelays: delays)
+        model.appleModelsReady = true
+        model.microphoneEnabled = true
+        model.start()
+        return model
+    }
+    private func temporaryStore() throws -> (URL, TranscriptStore) {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("TalkFloat-microphone-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        return (root, TranscriptStore(directory: root, recoveryDirectory: root.appendingPathComponent("Recovery")))
+    }
+    func testMicrophoneReconnectsAndTheRecordShowsTheEndOfTheGap() async throws {
+        let (root, store) = try temporaryStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = StubEngine(), second = StubEngine()
+        let model = microphoneSession([first, second], store: store, delays: [0.15])
+        try await waitUntil { model.phase == .live && model.microphoneReady }
+        XCTAssertNil(model.microphoneTrouble)
+        say(model, "Meeting sound goes on.")
+        first.channel.continuation.finish(throwing: CocoaError(.fileReadUnknown))
+        try await waitUntil { model.microphoneTrouble == .recovering && !model.microphoneBusy }
+        XCTAssertEqual(model.phase, .live)
+        try await waitUntil { model.microphoneReady }
+        let starts = await second.starts
+        XCTAssertEqual(starts, 1)
+        XCTAssertNil(model.microphoneTrouble)
+        XCTAssertTrue(model.microphoneNotice.isEmpty)
+        await model.stop()
+        let text = try String(contentsOf: XCTUnwrap(model.archiveURL), encoding: .utf8)
+        XCTAssertTrue(text.contains("## 连接中断"))
+        XCTAssertFalse(text.contains("未恢复"))
+        XCTAssertTrue(model.resourcesReleased)
+    }
+    func testMicrophoneStopsRetryingThenReopensOnRequest() async throws {
+        let (root, store) = try temporaryStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = StubEngine(), last = StubEngine()
+        let model = microphoneSession([first, StubEngine(failStart: true), StubEngine(failStart: true), last], store: store, delays: [0.01, 0.01])
+        try await waitUntil { model.phase == .live && model.microphoneReady }
+        first.channel.continuation.finish(throwing: CocoaError(.fileReadUnknown))
+        try await waitUntil { model.microphoneTrouble == .lost }
+        XCTAssertEqual(model.phase, .live)
+        var starts = await last.starts
+        XCTAssertEqual(starts, 0)
+        model.setMicrophone(true)
+        try await waitUntil { model.microphoneReady }
+        starts = await last.starts
+        XCTAssertEqual(starts, 1)
+        XCTAssertNil(model.microphoneTrouble)
+        await model.stop()
+        XCTAssertTrue(model.resourcesReleased)
+    }
+    func testTurningTheMicrophoneOffOrPausingCancelsAPendingRetry() async throws {
+        let (root, store) = try temporaryStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for pausing in [false, true] {
+            let first = StubEngine(), second = StubEngine()
+            let model = microphoneSession([first, second], store: store, delays: [0.2])
+            try await waitUntil { model.phase == .live && model.microphoneReady }
+            first.channel.continuation.finish(throwing: CocoaError(.fileReadUnknown))
+            try await waitUntil { model.microphoneTrouble == .recovering && !model.microphoneBusy }
+            if pausing { await model.stop(paused: true) } else { model.setMicrophone(false) }
+            XCTAssertNil(model.microphoneTrouble)
+            try await Task.sleep(for: .milliseconds(350))
+            let starts = await second.starts
+            XCTAssertEqual(starts, 0)
+            await model.stop()
+            XCTAssertTrue(model.resourcesReleased)
+        }
     }
     private func say(_ model: SessionModel, _ text: String) {
         var item = CaptionSegment(sessionID: "fixture-\(text)", startMS: 0)
@@ -150,7 +276,6 @@ private actor StubEngine: TranslationEngine {
         model.consume(.local(item), sessionID: item.sessionID, origin: .system)
     }
     func testLocalEngineFailureRestartsWithinTheSameMeeting() async throws {
-        guard #available(macOS 26.4, *) else { throw XCTSkip("Local translation requires 26.4") }
         let first = StubEngine(), second = StubEngine()
         let model = sequence([first, second])
         try await waitUntil { model.phase == .live }
@@ -164,13 +289,11 @@ private actor StubEngine: TranslationEngine {
         XCTAssertTrue(model.resourcesReleased && !model.hasMeeting)
     }
     func testFirstStartFailureStillEndsInsteadOfRetrying() async throws {
-        guard #available(macOS 26.4, *) else { throw XCTSkip("Local translation requires 26.4") }
         let model = sequence([StubEngine(failStart: true)])
         try await waitUntil { model.phase == .failed }
         XCTAssertTrue(model.resourcesReleased && !model.hasMeeting)
     }
     func testCancellingOrFailingAResumeReturnsToThePausedMeeting() async throws {
-        guard #available(macOS 26.4, *) else { throw XCTSkip("Local translation requires 26.4") }
         let held = StubEngine(holdStart: true)
         let model = sequence([StubEngine(), held, StubEngine(failStart: true), StubEngine()])
         try await waitUntil { model.phase == .live }
