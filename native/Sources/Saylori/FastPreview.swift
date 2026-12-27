@@ -12,6 +12,8 @@ import SayloriCore
     private let mode: TranslationMode
     private var cohere: Bool { mode.isCohere }
     private let translator: MeetingTranslator
+    private let sentences: (any SentenceTranslationService)?
+    private var refinements: [UUID: Task<Void, Never>] = [:]
     private var analyzer:SpeechAnalyzer?
     private var inputTask:Task<Void,Never>?
     private var resultTask:Task<Void,Never>?
@@ -37,8 +39,10 @@ import SayloriCore
     var onWithdrawDraft: ((UUID) -> Void)?
     var onFailure:((String)->Void)?
     init(sessionID:String,origin:AudioOrigin,mode:TranslationMode = .local,
-         glossary: MeetingGlossary = MeetingGlossary()){
-        translator = MeetingTranslator(glossary: glossary)
+         glossary: MeetingGlossary = MeetingGlossary(), session: (any EnglishTranslationService)? = nil,
+         sentences: (any SentenceTranslationService)? = nil){
+        translator = MeetingTranslator(glossary: glossary, session: session)
+        self.sentences = sentences
         self.mode=mode
         self.sessionID=sessionID;self.origin=origin
         let pair=AsyncStream<Data>.makeStream(bufferingPolicy:.bufferingOldest(Self.bufferedPackets))
@@ -150,6 +154,8 @@ import SayloriCore
 
     func start() async throws {
         warmTask = Task { [translator] in await translator.warm() }
+        // Loads in the background. Until then finished sentences stay as they are.
+        await sentences?.open(sessionID)
         if cohere { try await startCohere(); return }
         let transcriber=SpeechTranscriber(locale:Locale(identifier:"en-US"),preset:.timeIndexedProgressiveTranscription)
         let engine=SpeechAnalyzer(modules:[transcriber]);analyzer=engine
@@ -244,7 +250,7 @@ import SayloriCore
                     failures = 0
                     guard !Task.isCancelled,!ended else{break}
                     var translated=value
-                    translated.translation = target.text.applyingTransform(StringTransform("Traditional-Simplified"), reverse: false) ?? target.text
+                    translated.translation = Self.simplified(target.text)
                     translated.checkSource = target.checkSource ? true : nil
                     translated.translationStarted=true
                     translated.translationFinal=value.sourceFinal
@@ -252,6 +258,7 @@ import SayloriCore
                     translated.previewUpdatedAt=Date()
                     TestDiagnostics.record("local-translation",["session":sessionID,"origin":origin.rawValue,"startMS":value.startMS,"endMS":value.endMS,"source":value.source,"text":translated.translation,"final":translated.translationFinal,"uptime":ProcessInfo.processInfo.systemUptime,"translateMS":Date().timeIntervalSince(lastRequest)*1000,"pending":queue.count])
                     onCaption?(translated)
+                    if value.sourceFinal { refine(translated, from: text, target) }
                     if queue.count == 0 { break }
                 }catch{
                     guard !Task.isCancelled, !ended else { break }
@@ -265,6 +272,26 @@ import SayloriCore
             translationTask=nil
         }
     }
+    /// The sentence is already complete on screen and in the record. A better
+    /// version replaces it a moment later, without holding up the next draft.
+    private func refine(_ item: CaptionSegment, from text: String, _ current: MeetingTranslator.Result) {
+        guard let sentences, refinements.count < 3 else { return }
+        refinements[item.id] = Task { [weak self, translator] in
+            let better = await translator.refine(text, current: current, with: sentences)
+            guard let self else { return }
+            refinements[item.id] = nil
+            guard let better, !ended, !Task.isCancelled else { return }
+            var refined = item
+            refined.translation = Self.simplified(better.text)
+            refined.checkSource = better.checkSource ? true : nil
+            refined.previewUpdatedAt = Date()
+            onCaption?(refined)
+        }
+    }
+    private static func simplified(_ text: String) -> String {
+        text.applyingTransform(StringTransform("Traditional-Simplified"), reverse: false) ?? text
+    }
+
     func translatedText(_ text: String, final: Bool) async throws -> String {
         try await translator.translate(text, mixed: cohere, final: final).text
     }
@@ -286,12 +313,18 @@ import SayloriCore
         await resultTask?.value
         await translationTask?.value
         deadline.cancel()
+        // The last sentence may still improve. Each request has its own short
+        // limit, and running into it is not a failure of the meeting.
+        for task in Array(refinements.values) { await task.value }
         let ok = !hasFailure
         await stop();return ok
     }
     func stop() async {
         ended=true;continuation.finish();queue.removeAll();lastTranslation=nil
+        for task in refinements.values { task.cancel() }
+        refinements.removeAll()
         translationTask?.cancel();warmTask?.cancel();translator.cancel();inputTask?.cancel();resultTask?.cancel()
+        await sentences?.close(sessionID)
         if cohere { await CohereWorker.shared.close(sessionID) }
         await analyzer?.cancelAndFinishNow()
         inputTask=nil;resultTask=nil;translationTask=nil;warmTask=nil;analyzer=nil

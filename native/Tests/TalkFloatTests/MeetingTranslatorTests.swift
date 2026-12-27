@@ -57,6 +57,15 @@ import SayloriCore
         XCTAssertEqual(service.inputs, ["Thank you, Mr Chairman."])
     }
 
+    func testOutputIsTidiedWithoutTouchingOtherSpaces() async throws {
+        let service = ScriptedTranslation(["好的。 谢谢，Nadia。。", "用 API v2，。 价格是 1.5 美元。"])
+        let translator = MeetingTranslator(glossary: .init(), session: service)
+        let first = try await translator.translate("Okay. Thanks, Nadia.", mixed: true, final: false)
+        XCTAssertEqual(first.text, "好的。谢谢，Nadia。")
+        let second = try await translator.translate("Use it.", mixed: true, final: false)
+        XCTAssertEqual(second.text, "用 API v2。价格是 1.5 美元。")
+    }
+
     func testCorruptOrMissingRetryDoesNotLeakPlaceholders() async throws {
         for replies in [["定在周二。", "定在TFQ3QZ。"], ["定在周二。"]] {
             let translator = MeetingTranslator(glossary: .init(), session: ScriptedTranslation(replies))

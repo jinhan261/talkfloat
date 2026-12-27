@@ -70,12 +70,41 @@ public struct MeetingGlossary: Sendable {
 
 /// Clean speech hesitations only on the path to translation, never in the record.
 public enum MeetingTranslationInput {
+    private static let hesitation = #"(?:u+h+m*|u+m+|erm+)"#
+    // Keep one comma before a new clause: "a disclaimer, uh, this is" but "we, uh, need".
+    private static let clause = try! NSRegularExpression(
+        pattern: #"(?i),\h*\#(hesitation),\h*(?=(?:this|that|these|those|which|who|but|so|and|or|because|I|we|you|he|she|they|it|there|where|when|if)\b)"#)
     private static let aside = try! NSRegularExpression(
-        pattern: #"(?i),\h*(?:u+h+m*|u+m+|erm+),\h*"#)
+        pattern: #"(?i),\h*\#(hesitation),\h*"#)
+    // "Thanks, Nadia. Um." and "that is it, um." Take the mark along, or the
+    // translator repeats it.
+    private static let trailing = try! NSRegularExpression(
+        pattern: #"(?i)(?:(?<=[.?!])\h+\#(hesitation)\b(?![-’'])[,.?!…]*(?=\h|$)|,\h*\#(hesitation)(?=[.?!]|$))"#)
     private static let pauses = try! NSRegularExpression(
-        pattern: #"(?i)(?:^|(?<=\s))(?:(?:u+h+m*|u+m+|erm+)\b(?![-’'])[,\h]*)+"#)
+        pattern: #"(?i)(?:^|(?<=\s))(?:\#(hesitation)\b(?![-’'])[,\h]*)+"#)
+    // The recognizer writes a word that was broken off as "disc- disclaimer".
+    // "Short- and long-term" is not one.
+    private static let cutOff = try! NSRegularExpression(
+        pattern: #"(?i)(?<![\p{L}\p{M}0-9'’\-])\p{Latin}{1,12}-,?\h+(?!(?:and|or|to|versus|vs)\b)(?=\p{Latin})"#)
+    // "It will, i ironically, work". A lowercase i is never a word, but the b in
+    // "plan b begins" is.
+    private static let brokenLetter = try! NSRegularExpression(
+        pattern: #"(?<![\p{L}\p{M}0-9'’.\-])i\h+(?=i\p{Ll}{2})"#)
+    // "I, but at the same time, I want": the first start was given up.
+    private static let abandoned = try! NSRegularExpression(
+        pattern: #"(?i)(^|[.?!]\h+)(?:(?:I|we|you|he|she|they|it|the|a),\h+)+(?=(?:but|and|so)\b)"#)
+    // Only between commas or at the start of a sentence, where it adds nothing.
+    private static let filler = try! NSRegularExpression(
+        pattern: #"(?i)(?:(^|[.?!]\h+)|,\h*)(?:you know|I mean|like)(?:,\h*(?:you know|I mean|like))*,\h+"#)
     private static let restart = try! NSRegularExpression(
-        pattern: #"(?i)\b(I|we|the|a|an|our|your|they|you|it|to|and|but)(?:,?\h+\1\b)+(?!['’\-])"#)
+        pattern: #"(?i)\b(I|we|the|a|an|our|your|my|they|you|he|she|it|to|and|but|or|in|on|at|of|for|with|if|as|is|are|was|this|because|like|(?:I|we|you|he|she|they|it|that|there|what)['’](?:s|m|re|ve|ll|d))(?:,?\h+\1\b)+(?!['’\-])"#)
+    private static let contraction = try! NSRegularExpression(
+        pattern: #"(?i)\b(I|we|you|he|she|they|it|that)(?:,?\h+\1)*,?\h+(?=\1['’])"#)
+    // Read aloud, "UX colon colon API" is a label. Alone, a colon may be the organ.
+    private static let doubleColon = try! NSRegularExpression(pattern: #"(?i)\h*\bcolon\h+colon\b\h*"#)
+    // "in the in the handbook". Two to four words, said again at once.
+    private static let phrase = try! NSRegularExpression(
+        pattern: #"(?i)(?<![\p{L}\p{M}0-9'’\-])(\p{Latin}[\p{Latin}'’]*(?:\h+\p{Latin}[\p{Latin}'’]*){1,3})(?:,?\h+\1(?![\p{L}\p{M}0-9'’\-]))+"#)
 
     // The translator takes the dot of "Dr. Smith" for the end of a sentence and
     // translates the title and the name apart. Case matters: "a sales rep." ends
@@ -121,6 +150,11 @@ public enum MeetingTranslationInput {
         word.count == 1 && word.allSatisfy(\.isNumber) ? word : small.prefix(10).firstIndex(of: word.lowercased()).map(String.init)
     }
 
+    /// "one" is 1 and "twenty" is 20. Nil for any other word.
+    static func value(of word: String) -> String? {
+        small.firstIndex(of: word).map(String.init) ?? tens.firstIndex(of: word).map { String(($0 + 2) * 10) }
+    }
+
     private static func amounts(_ text: String) -> String {
         let source = text as NSString
         let matches = spokenAmount.matches(in: text, range: NSRange(location: 0, length: source.length))
@@ -148,17 +182,42 @@ public enum MeetingTranslationInput {
         return result as String
     }
 
+    private static func replace(_ expression: NSRegularExpression, in text: String, with template: String) -> String {
+        expression.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: template)
+    }
+
+    /// Spoken digits may be repeated on purpose: "one two one two".
+    private static func repeatedPhrases(_ text: String) -> String {
+        let source = text as NSString
+        let result = NSMutableString(string: text)
+        for match in phrase.matches(in: text, range: NSRange(location: 0, length: source.length)).reversed() {
+            let words = source.substring(with: match.range(at: 1))
+            guard !words.lowercased().split(whereSeparator: \.isWhitespace)
+                .contains(where: { small.contains(String($0)) || tens.contains(String($0)) }) else { continue }
+            result.replaceCharacters(in: match.range, with: words)
+        }
+        return result as String
+    }
+
     public static func prepare(_ spoken: String, glossary: MeetingGlossary = MeetingGlossary()) -> String {
         let source = plainTitles(spoken, glossary: glossary)
+        var text = replace(clause, in: source, with: ", ")
+        text = replace(aside, in: text, with: " ")
+        text = replace(trailing, in: text, with: "")
+        text = replace(pauses, in: text, with: "")
+        text = replace(cutOff, in: text, with: "")
+        text = replace(filler, in: text, with: "$1 ")
+        text = replace(brokenLetter, in: text, with: "")
+        text = replace(contraction, in: text, with: "")
+        text = replace(restart, in: text, with: "$1")
+        text = replace(abandoned, in: text, with: "$1")
+        text = repeatedPhrases(text)
+        text = replace(doubleColon, in: text, with: "::")
+        text = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard text.rangeOfCharacter(from: .alphanumerics) != nil else { return source }
+        let cleaned = amounts(text)
         // A user-defined phrase may itself contain a pause word or quantity.
-        guard glossary.matches(in: source).isEmpty else { return source }
-        var text = aside.stringByReplacingMatches(in: source, range: NSRange(source.startIndex..., in: source),
-                                                  withTemplate: " ")
-        text = pauses.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text),
-                                             withTemplate: "")
-        text = restart.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text),
-                                                withTemplate: "$1")
-        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return cleaned.rangeOfCharacter(from: .alphanumerics) == nil ? source : amounts(cleaned)
+        let terms = glossary.matches(in: source).map(\.1)
+        return terms == glossary.matches(in: cleaned).map(\.1) ? cleaned : source
     }
 }

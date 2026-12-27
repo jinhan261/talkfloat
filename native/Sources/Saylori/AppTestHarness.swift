@@ -78,6 +78,12 @@ import SayloriCore
         let oldSource=model.source,savedFrame=panel.frame
         defer{restore(source:oldSource,microphone:oldMic,frame:savedFrame)}
         model.source = CommandLine.arguments.contains("--system-test") ? .system:.chrome
+        // Not saved: a test run never changes the user's own choice.
+        if CommandLine.arguments.contains("--refine") { model.setRefinesSentences(true) }
+        // One program only, so that other sounds on this Mac stay out of the result.
+        if let i=CommandLine.arguments.firstIndex(of:"--source"),CommandLine.arguments.count>i+1 {
+            model.source=AudioSource(id:CommandLine.arguments[i+1],name:"测试播放")
+        }
         model.microphoneEnabled=CommandLine.arguments.contains("--with-microphone")
         TestDiagnostics.update(["stage":"armed"])
         for _ in 0..<1800{

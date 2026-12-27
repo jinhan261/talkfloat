@@ -131,7 +131,7 @@ class CohereModeTests(unittest.TestCase):
             stream = self.worker.Utterance("system", Mock())
             stream.behind = lambda value=behind: value
             calls = []
-            stream.decode = calls.append
+            stream.decode = lambda final, hold=False: calls.append(final)
             with patch.dict(sys.modules, {"numpy": np}):
                 stream.feed(bytes(self.worker.Utterance.frame * 100))
             self.assertEqual(False in calls, previews)
@@ -148,7 +148,10 @@ class CohereModeTests(unittest.TestCase):
                              float32=float)
         stream = self.worker.Utterance("system", Mock(), origin)
         finals = []
-        stream.decode = lambda final: finals.append((stream.offset, bytes(stream.audio))) if final else None
+        def decode(final, hold=False):
+            if final:
+                finals.append((stream.offset, bytes(stream.audio)))
+        stream.decode = decode
         raw = b"".join(level.to_bytes(2, "little") * 320 for level in levels)
         with patch.dict(sys.modules, {"numpy": np}):
             for pos in range(0, len(raw), 2560):
@@ -209,6 +212,88 @@ class CohereModeTests(unittest.TestCase):
                 stream.decode(final)
         self.assertEqual([(c.args[1], c.kwargs["text"]) for c in self.worker.emit.call_args_list],
                          [("preview", "Yeah, we can hear"), ("preview", "好的我们开始"), ("preview", "Yeah."), ("final", "Yes.")])
+
+    def test_one_or_two_words_show_at_once_and_are_checked_again_soon(self):
+        def previews(text):
+            class Frame:
+                def __init__(self, samples): self.samples = samples
+                def __len__(self): return len(self.samples) // 2
+                def astype(self, _): return self
+                def __truediv__(self, _): return self
+            np = SimpleNamespace(frombuffer=lambda p, **kw: Frame(bytes(p)), float32=float, dot=lambda a, b: 4e6 * len(a))
+            model, ends = Mock(), []
+            model.generate.side_effect = lambda samples, **_: (ends.append(len(samples) // 16), SimpleNamespace(text=text, segments=None))[1]
+            self.worker.emit = Mock()
+            stream = self.worker.Utterance("system", model, "system")
+            with patch.dict(sys.modules, {"numpy": np, "mlx": SimpleNamespace(core=self.mx), "mlx.core": self.mx}):
+                stream.feed((2000).to_bytes(2, "little") * 320 * 90)
+            return ends, self.worker.emit.call_args_list
+        ends, shown = previews("Amen.")
+        self.assertEqual([b - a for a, b in zip(ends, ends[1:])], [240] * (len(ends) - 1))
+        self.assertEqual([c.kwargs["text"] for c in shown], ["Amen."])
+        ends, _ = previews("That seems totally great")
+        self.assertEqual([b - a for a, b in zip(ends, ends[1:])], [480] * (len(ends) - 1))
+
+    # MARK: Unfinished sentences
+
+    def test_only_english_that_stops_midway_counts_as_unfinished(self):
+        for text in ["We are running that as a pilot in the", "I want the designer to be part of.",
+                     "And, um, that it was, uh.", "So,", "Will you add these to?",
+                     "I just don't want to take, uh", "Nuclear is fine, um.", "The only, um..."]:
+            self.assertEqual(self.worker.unfinished(text), 2, text)
+        for text in ["It fell to 1.3% in the first quarter,", "We expect that this year", "And then..."]:
+            self.assertEqual(self.worker.unfinished(text), 1, text)
+        for text in ["We ship on Friday.", "Thanks, Tao. Um.", "Um.", "Is that right?", "我们下周再看", "好的，the", ""]:
+            self.assertEqual(self.worker.unfinished(text), 0, text)
+
+    def paused(self, levels, results, loudest=None):
+        """Loud and silent 20 ms frames against prepared texts for each decode at a pause."""
+        class Frame:
+            def __init__(self, samples): self.samples = samples
+            def __len__(self): return len(self.samples) // 2
+            def astype(self, _): return self
+            def __truediv__(self, _): return self
+        np = SimpleNamespace(frombuffer=lambda p, **kw: Frame(bytes(p)), float32=float,
+                             dot=lambda a, b: int.from_bytes(a.samples[:2], "little") ** 2 * len(a))
+        model = Mock()
+        model.generate.side_effect = [SimpleNamespace(text=t, segments=None) for t in results]
+        self.worker.emit = Mock()
+        stream = self.worker.Utterance("system", model, "system")
+        stream.behind = lambda: True  # no previews while speaking
+        with patch.dict(sys.modules, {"numpy": np, "mlx": SimpleNamespace(core=self.mx), "mlx.core": self.mx}):
+            stream.feed(b"".join(level.to_bytes(2, "little") * 320 for level in levels))
+        self.assertEqual(model.generate.call_count, len(results))
+        return [(c.args[1], c.kwargs.get("text"), c.kwargs["start"], c.kwargs["end"]) for c in self.worker.emit.call_args_list]
+
+    def test_pause_in_the_middle_of_a_sentence_keeps_it_whole(self):
+        events = self.paused([2000] * 100 + [0] * 40 + [2000] * 100 + [0] * 40,
+                             ["It is a pilot in the", "It is a pilot in the design team."])
+        self.assertEqual(events, [("preview", "It is a pilot in the", 0, 2560),
+                                  ("final", "It is a pilot in the design team.", 0, 5360)])
+
+    def test_unfinished_sentence_ends_without_another_decode_when_nobody_goes_on(self):
+        events = self.paused([2000] * 100 + [0] * 80, ["It is a pilot in the"])
+        self.assertEqual(events, [("preview", "It is a pilot in the", 0, 2560),
+                                  ("final", "It is a pilot in the", 0, 2560)])
+
+    def test_a_later_result_replaces_the_one_that_was_waiting(self):
+        stream = self.worker.Utterance("system", Mock(), "system")
+        stream.held = ("old text in the", dict(start=0, end=1), 0)
+        stream.audio, stream.offset, stream.speech = bytearray(32000), 32000, 0
+        stream.model.generate.return_value = SimpleNamespace(text="Then we go on", segments=None)
+        self.worker.emit = Mock()
+        with patch.dict(sys.modules, {"numpy": self.np, "mlx": SimpleNamespace(core=self.mx), "mlx.core": self.mx}):
+            stream.decode(False)
+        self.assertIsNone(stream.held)
+
+    def test_long_sentence_waits_only_after_a_dangling_word(self):
+        long = [2000] * 420 + [0] * 30  # 8.4 s, then a normal pause
+        self.assertEqual([e for e, *_ in self.paused(long, ["It fell in the first quarter,"])], ["final"])
+        self.assertEqual([e for e, *_ in self.paused(long, ["It fell in the"])], ["preview"])
+
+    def test_finished_sentence_does_not_wait(self):
+        events = self.paused([2000] * 100 + [0] * 30, ["It is a pilot."])
+        self.assertEqual(events, [("final", "It is a pilot.", 0, 2560)])
 
     # MARK: Finished sentences
 

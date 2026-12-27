@@ -73,6 +73,36 @@ final class MeetingGlossaryTests: XCTestCase {
                        "Dr. Watson and Dr Lee use Atlas.")
     }
 
+    func testSpokenRestartsAndFillersDoNotReachTheTranslator() throws {
+        for (spoken, input) in [
+            ("On a little disc- disclaimer, uh, this is a pilot.", "On a little disclaimer, this is a pilot."),
+            ("Write it in the handbook in the in the verify section.", "Write it in the handbook in the verify section."),
+            ("Um, we we've talked about it.", "we've talked about it."),
+            ("You know, it works, like, really well.", "it works really well."),
+            ("It means, you know, like, a pilot.", "It means a pilot."),
+            ("Thanks, Nadia. Um.", "Thanks, Nadia."),
+            ("It is a naming thing, um.", "It is a naming thing."),
+            ("Use UX colon colon API.", "Use UX::API."),
+            ("There's, there's a consensus, and it's it's clear.", "There's a consensus, and it's clear."),
+            ("If you worry about it, i ironically, it fails.", "If you worry about it, ironically, it fails."),
+            ("Um, I, I, but at the same time, I, I want to, want to wait.", "but at the same time, I want to wait.")
+        ] { XCTAssertEqual(MeetingTranslationInput.prepare(spoken), input) }
+        for unchanged in ["Short- and long-term goals.", "Do you know, by the way, who is in?", "As you know, we ship today.",
+                          "I like it.", "Dial one two one two.", "No, no, that is not it.", "Very, very good.",
+                          "The colon is an organ.", "A state-of-the-art tool.", "Plan b begins now.",
+                          "It is a, and I quote, disaster."] {
+            XCTAssertEqual(MeetingTranslationInput.prepare(unchanged), unchanged)
+        }
+    }
+
+    func testSentencesWithTermsAreCleanedUnlessTheTermWouldChange() throws {
+        let glossary = MeetingGlossary([try XCTUnwrap(.init(english: "Atlas", translation: "地图")),
+                                        try XCTUnwrap(.init(english: "Two Weeks", translation: "双周刊"))])
+        XCTAssertEqual(MeetingTranslationInput.prepare("Um, the the Atlas team needs twenty people.", glossary: glossary),
+                       "the Atlas team needs 20 people.")
+        XCTAssertEqual(MeetingTranslationInput.prepare("Um, read Two Weeks.", glossary: glossary), "Um, read Two Weeks.")
+    }
+
     func testTranslationOnlyRemovesHesitationsAndSafeRestarts() {
         XCTAssertEqual(MeetingTranslationInput.prepare("Um, I, I think the the budget is $1.2 million."), "I think the budget is $1.2 million.")
         XCTAssertEqual(MeetingTranslationInput.prepare("Uh-huh, no, no, don't do it."), "Uh-huh, no, no, don't do it.")

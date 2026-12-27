@@ -10,6 +10,7 @@ import AVFoundation
             "macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)",
             "Engine: \(model.mode.rawValue)","State: \(model.phase.rawValue)",
             "Source: \(model.source.id)","Local assets ready: \(model.localModelsReady)",
+            "Sentence model: \(!model.refinesSentences ? "off" : model.missingSentenceResources.isEmpty ? "on" : "files missing")",
             "System audio check: \(model.audioProbe?.outcome.rawValue ?? "not checked")",
             "System signal observed: \(model.systemSignalObserved)",
             "Microphone authorization: \(AVCaptureDevice.authorizationStatus(for:.audio).rawValue)",

@@ -1,6 +1,6 @@
 # 开发与验证
 
-## 本机回归（1.0.5）
+## 本机回归（1.0.6）
 
 - `swift test --package-path native --scratch-path .build-talkfloat --arch arm64` 运行两个测试目标。关注 `MeetingLanguageTests.testMeetingFactContrastPairs` 的正误对照、`MeetingTranslatorTests` 的缓存与重译回退、`CaptionRevisionTests` 的时序和回声索引边界。翻译服务替身只验证流程。
 - `python3 -B -m unittest discover -s scripts/tests` 覆盖带底噪的停顿、轻声发言、连续语音切分与音频时钟。长会性能需另外统计真实输入的时延、CPU 和内存。
@@ -53,6 +53,8 @@ dist/Build.noindex/TalkFloat.app/Contents/MacOS/TalkFloat --render-design "$(mkt
 ```
 
 `--offline-audio` 可以另加 `--stall-audio`。它让真实的本机引擎经历 3.5 秒停顿，检查同一会话能继续、时间轴不变、停顿后的句子仍有定稿译文。
+
+`--meeting-test` 配合 `--source <Bundle ID>` 时只收指定应用的声音，其他应用的声音不会混入。该应用需要通过 `open` 启动，从终端直接运行时系统会把声音记在终端名下。另加 `--refine` 可在这次测试中打开整句翻译，不改用户的设置。
 
 第一条检查暂停和结束、回看、共享保护、隐私与试播不落盘、普通会议写入和搜索、快捷键冲突。检查输出的快捷键注册数量，确认各可用引擎的 `complete final pairs` 为真。缺少资源时出现的 `SKIP` 应单独记录。音频从内置样本转换为 16 kHz PCM，按 80 毫秒送入。计时从本机引擎启动完成到首次可读译文事件，单位毫秒。Nano 就绪时还要看到 `PASS bilingual previews, finals and withdrawal`，覆盖两路预览、定稿过滤、草稿撤回与恢复。另有混说文本翻译检查。真实会议仍需单独验证。
 

@@ -134,6 +134,23 @@ struct SettingsView:View {
             if !model.localModelsReady {
                 Button("准备语言资源…") { model.onSetup?() }.disabled(!model.canChangeMode || model.shield)
             }
+            Divider()
+            Toggle("更准确的整句翻译", isOn: Binding(get: { model.refinesSentences }, set: model.setRefinesSentences))
+                .toggleStyle(.switch).controlSize(.small).disabled(!model.canChangeMode)
+            Text("说完一句后，用本机的 Hy-MT3 模型重译并替换。数字、人名对不上，或意思明显相反时，保留系统翻译。会议期间约多占 1.5 GB 内存。")
+                .font(.system(size: 12)).foregroundStyle(.secondary).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+            if model.refinesSentences && !model.missingSentenceResources.isEmpty {
+                Text("缺少" + model.missingSentenceResources.joined(separator: "、") + "。放入资源目录前，继续使用系统翻译。")
+                    .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button("打开资源目录") {
+                        try? FileManager.default.createDirectory(at: SentenceModel.root, withIntermediateDirectories: true)
+                        NSWorkspace.shared.open(SentenceModel.root)
+                    }
+                    Button("重新检查") { model.checkSentenceResources() }
+                    Link("模型下载页 ↗", destination: URL(string: "https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF")!).font(.system(size: 12))
+                }
+            }
         }
     }
     private var about:some View {

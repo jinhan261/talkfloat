@@ -52,12 +52,19 @@ public struct MeetingLanguage: Sendable {
     private let replacements: [Fact]
     public let input: String
     public var hasFacts: Bool { !replacements.isEmpty }
+    /// Names, acronyms and glossary terms with the text they must have in Chinese.
+    public let terms: [Term]
+    public struct Term: Equatable, Sendable {
+        public let source: String
+        public let target: String
+    }
 
     public init(_ text: String, detectNames: Bool = true, glossary: MeetingGlossary = MeetingGlossary()) {
         let ns = text as NSString
         guard text.range(of: #"(?i)T\h*F\h*Q"#, options: .regularExpression) == nil else {
             input = text
             replacements = []
+            terms = []
             return
         }
         var facts = glossary.matches(in: text).map { Fact(range: $0.0, value: $0.1, identifier: true) }
@@ -132,6 +139,7 @@ public struct MeetingLanguage: Sendable {
             }
         }
         facts.sort { $0.range.location < $1.range.location }
+        terms = facts.filter(\.identifier).map { Term(source: ns.substring(with: $0.range), target: $0.value) }
         let result = NSMutableString(string: text)
         for (i, fact) in facts.enumerated().reversed() {
             result.replaceCharacters(in: fact.range, with: "TFQ\(i)QZ")

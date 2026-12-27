@@ -81,6 +81,20 @@ import Combine
         localModelNotice = ""
     }
 
+    /// Retranslate finished sentences with the optional model on this Mac.
+    @Published private(set) var refinesSentences = false
+    @Published var missingSentenceResources: [String] = []
+    func setRefinesSentences(_ enabled: Bool) {
+        guard canChangeMode else { return }
+        refinesSentences = enabled
+        savePreference(enabled, forKey: "refineSentences")
+        checkSentenceResources()
+    }
+    func checkSentenceResources() {
+        guard !reviewOnly else { return }
+        missingSentenceResources = SentenceModel.missingResources
+    }
+
     func setPrivacy(_ enabled: Bool) {
         guard canChangeMode else { return }
         privacy = enabled
@@ -338,6 +352,7 @@ import Combine
     }
     func refreshLocalModels() async {
         checkNanoResources()
+        checkSentenceResources()
         translationReady = await FastPreview.translationInstalled()
         appleModelsReady = await FastPreview.available()
         if !hasMeeting && !active { mode = engineChoice.resolve(nanoReady: cohereInstalled) }
@@ -502,6 +517,7 @@ import Combine
             terms = MeetingGlossary(saved).entries
         }
         privacy = defaults.bool(forKey: "meetingPrivacy")
+        refinesSentences = defaults.bool(forKey: "refineSentences")
         // A choice which no longer exists falls back to the automatic one.
         engineChoice = defaults.string(forKey: "meetingEngine").flatMap(MeetingEngine.init(rawValue:)) ?? .automatic
         checkNanoResources()
@@ -601,7 +617,9 @@ import Combine
     }
     private func makeEngine(origin:AudioOrigin)->any TranslationEngine {
         if let engineFactory { return engineFactory(origin) }
-        return LocalTranslationEngine(origin:origin,mode:mode,glossary:MeetingGlossary(terms))
+        // Without its files the meeting simply keeps the system's translations.
+        let sentences = refinesSentences && SentenceModel.missingResources.isEmpty ? SentenceModel.shared : nil
+        return LocalTranslationEngine(origin:origin,mode:mode,glossary:MeetingGlossary(terms),sentences:sentences)
     }
     private func connect(_ token:UUID) async {
         let audio=systemInput();capture=audio
@@ -650,6 +668,7 @@ import Combine
             liveSince = Date()
             phase = .live
             if mode.isCohere { Task { await CohereWorker.shared.keepWarm(false) } }
+            if refinesSentences { Task { await SentenceModel.shared.keepWarm(false) } }
             monitorInput()
             visible = shouldShow
             onVisibility?(visible)
@@ -763,6 +782,7 @@ import Combine
         // A paused meeting often continues soon. Reloading Nano each time would
         // lose the first sentences, so its worker outlives a short pause.
         if mode.isCohere { await CohereWorker.shared.keepWarm(paused) }
+        if refinesSentences { await SentenceModel.shared.keepWarm(paused) }
         if phase == .paused {
             if !paused {
                 pauseNote = ""

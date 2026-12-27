@@ -31,7 +31,10 @@ protocol TranslationEngine:AudioSending {
     private var stopped = false
     private let mode: TranslationMode
     private let glossary: MeetingGlossary
-    init(origin:AudioOrigin,mode:TranslationMode,glossary: MeetingGlossary = MeetingGlossary()){
+    private let sentences: (any SentenceTranslationService)?
+    init(origin:AudioOrigin,mode:TranslationMode,glossary: MeetingGlossary = MeetingGlossary(),
+         sentences: (any SentenceTranslationService)? = nil){
+        self.sentences = sentences
         self.glossary = glossary
         self.mode=mode
         self.origin=origin
@@ -47,7 +50,7 @@ protocol TranslationEngine:AudioSending {
         }
         try Task.checkCancellation()
         guard !stopped else { throw CancellationError() }
-        let pipeline=FastPreview(sessionID:sessionID,origin:origin,mode:mode,glossary:glossary)
+        let pipeline=FastPreview(sessionID:sessionID,origin:origin,mode:mode,glossary:glossary,sentences:sentences)
         self.pipeline=pipeline
         pipeline.onWithdrawDraft = { [weak self] id in
             guard let self else { return }

@@ -69,6 +69,12 @@ import SayloriCore
                 model.settingsSection = section
                 export(SettingsView(model:model,setup:setup,updates:AppUpdater(model:model,enabled:false)).frame(width:640,height:560),name:"\(name)-settings-\(section.rawValue)",scheme:scheme,directory:directory)
             }
+            model.settingsSection = .connection
+            model.setRefinesSentences(true)
+            export(SettingsView(model:model,setup:setup,updates:AppUpdater(model:model,enabled:false)).frame(width:640,height:640),name:"\(name)-settings-sentences",scheme:scheme,directory:directory)
+            model.missingSentenceResources = SentenceModel.missingResources(in: directory)
+            export(SettingsView(model:model,setup:setup,updates:AppUpdater(model:model,enabled:false)).frame(width:640,height:640),name:"\(name)-settings-sentences-missing",scheme:scheme,directory:directory)
+            model.setRefinesSentences(false)
             model.settingsSection = .general
             export(ArchiveSettings(model:model).padding(Brand.inset).frame(width:Brand.width).background(Brand.surface),name:"\(name)-archive",scheme:scheme,directory:directory)
             export(ArchiveLocationRow(directory:URL(fileURLWithPath:"/Volumes/Shared/International projects/2026/Research and product development/Quarterly meetings and bilingual transcripts",isDirectory:true)){}.padding(Brand.inset).frame(width:Brand.width).background(Brand.surface),name:"\(name)-archive-long-path",scheme:scheme,directory:directory)

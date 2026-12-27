@@ -48,7 +48,32 @@ extension TranslationSession: EnglishTranslationService {
         }
     }
 
+    /// The system translator leaves a space after each Chinese full stop, and
+    /// two marks where the English had an aside.
+    static func tidy(_ text: String) -> String {
+        text.replacingOccurrences(of: #"(?<=[，。！？；：])\h+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"[，；]+(?=[。！？])|(?<=。)。+"#, with: "", options: .regularExpression)
+    }
+
     func translate(_ text: String, mixed: Bool, final: Bool) async throws -> Result {
+        let result = try await spoken(text, mixed: mixed, final: final)
+        return Result(Self.tidy(result.text), checkSource: result.checkSource)
+    }
+
+    /// A better version of a finished sentence, or nil to keep the current one.
+    func refine(_ text: String, current: Result, with service: any SentenceTranslationService) async -> Result? {
+        let input = MeetingTranslationInput.prepare(text, glossary: glossary)
+        guard let review = await Task.detached(priority: .userInitiated, operation: { [glossary] in
+            SentenceReview(input, system: current.text, glossary: glossary)
+        }).value, !Task.isCancelled,
+              let answer = try? await service.answer(review.prompt, limit: review.limit) else { return nil }
+        let better = Result(Self.tidy(answer))
+        let accepted = await Task.detached(priority: .userInitiated) { review.accepts(better.text) }.value
+        TestDiagnostics.record("sentence-review", ["source": input, "system": current.text, "text": better.text, "accepted": accepted])
+        return accepted && better != current ? better : nil
+    }
+
+    private func spoken(_ text: String, mixed: Bool, final: Bool) async throws -> Result {
         guard mixed, text.range(of: #"\p{Han}"#, options: .regularExpression) != nil else {
             return try await english(text, final: final)
         }

@@ -46,6 +46,29 @@ def sentence_end(words):
     return None
 
 
+# Nobody ends a sentence on one of these. The recognizer still puts a full stop
+# after them when the speaker stops to think.
+dangling = set("""a an the my our your their its and or but so because if that which who when while
+    of to in on at for with from by about into than as is are was were be been i we they like just""".split())
+hesitations = {"uh", "um", "uhm", "erm", "hmm"}
+
+
+def unfinished(text):
+    """How clearly English stops in the middle of a sentence: 0 no, 1 perhaps, 2 yes."""
+    if sum("\u3400" <= c <= "\u9fff" for c in text) >= 2 or not text:
+        return 0
+    words = [word.strip(",.?!\u2026") for word in text.lower().split()]
+    count = len(words)
+    while words and words[-1] in hesitations:
+        words.pop()
+    if words and words[-1] in dangling:
+        return 2
+    # "It is fine, um." goes on. "Thanks, Tao. Um." starts something new.
+    if 0 < len(words) < count and text.split()[len(words) - 1][-1] not in ".?!":
+        return 2
+    return int(text[-1] not in ".?!" or text.endswith("..."))
+
+
 class Utterance:
     # 16 kHz signed PCM. Pre-roll protects the first consonant after a pause.
     frame = 640
@@ -77,11 +100,15 @@ class Utterance:
         self.next_preview = 560
         self.previous = ""
         self.recent_power = deque(maxlen=60)  # last 1.2 s of 20 ms frames
+        self.held = None  # an unfinished sentence, waiting for its speaker
+        self.short = False  # the last draft had only a word or two
 
-    def decode(self, final):
+    def decode(self, final, hold=False):
+        """Returns True when a pause turned out to be in the middle of a sentence."""
         import numpy as np
         import mlx.core as mx
 
+        self.held = None  # more was said, or this result replaces it
         samples = np.frombuffer(self.audio, dtype="<i2").astype(np.float32) / 32768
         # Word times cost extra. Only a sentence end that was already there in
         # the last result needs them.
@@ -98,7 +125,7 @@ class Utterance:
                 # A tentative caption for noise should disappear without
                 # discarding the surrounding conversation.
                 emit(self.stream, "withdraw", **timing)
-            return
+            return False
         # A stray character or an English name alone is weak evidence for
         # switching a mixed utterance. Keep the last hint near the boundary.
         han = sum("\u3400" <= c <= "\u9fff" for c in text)
@@ -108,15 +135,26 @@ class Utterance:
         elif latin > 4 * han:
             self.language = "en"
         # Faint noise often looks like a lone "Yeah." until its end is known.
-        if not final and self.loudest <= self.floor and han < 3 and len(text.split()) < 3:
-            return
+        self.short = han < 3 and len(text.split()) < 3
+        faint = self.short and self.loudest <= self.floor
+        if not final and faint:
+            return False
+        # A long sentence that only lacks its full stop has been read by now.
+        # Waiting for more would run it into the limit instead.
+        if hold and not faint and unfinished(text) > (len(self.audio) >= 8000 * 32):
+            self.held = (text, timing, self.speech)
+            if text != self.previous:
+                self.previous = text
+                emit(self.stream, "preview", text=text, **timing)
+            return True
         if timed:
             text = self.commit(text, earlier, result.segments or [])
             timing["start"] = (self.offset - len(self.audio)) // 32
         if not final and text == self.previous:
-            return
+            return False
         self.previous = text
         emit(self.stream, "final" if final else "preview", text=text, **timing)
+        return False
 
     def commit(self, text, earlier, segments):
         """Finish the sentences that two results in a row agree on, so people who
@@ -139,9 +177,16 @@ class Utterance:
         self.previous = ""
         return " ".join(words[last + 1:])
 
-    def finish(self):
-        if self.speech >= 120 * 32:
-            self.decode(True)
+    def finish(self, hold=False):
+        """End the utterance. With hold, wait if its last sentence is unfinished."""
+        if self.held and self.speech - self.held[2] < 120 * 32:
+            if hold:
+                return
+            # Only silence has come in since. The text is still right.
+            text, timing, _ = self.held
+            emit(self.stream, "final", text=text, **timing)
+        elif self.speech >= 120 * 32 and self.decode(True, hold):
+            return
         self.reset()
 
     def split_at_limit(self):
@@ -203,9 +248,10 @@ class Utterance:
             duration = len(self.audio) // 32
             # Bound decoding cost during continuous speech. Prefer a short pause
             # near the limit, even when it is too short for a normal endpoint.
-            pause_ms = 220 if duration >= 15000 else 300 if duration >= 12000 else 560
+            pause_ms, patience_ms = ((220, 220) if duration >= 15000 else
+                                     (300, 560) if duration >= 12000 else (560, 1200))
             if self.quiet >= pause_ms * 32:
-                self.finish()
+                self.finish(hold=self.quiet < patience_ms * 32)
             elif duration >= 18000:
                 self.split_at_limit()
             elif duration >= self.next_preview and self.speech >= 220 * 32 and voiced:
@@ -213,7 +259,10 @@ class Utterance:
                 if not self.behind():
                     self.decode(False)
                     duration = len(self.audio) // 32  # a finished sentence may be gone
-                self.next_preview = duration + (480 if duration < 4000 else 640)
+                # Half a second of speech is often heard as an unrelated word.
+                # Show it at once, but check it again soon.
+                self.next_preview = duration + (240 if self.short and duration < 2000 else
+                                                480 if duration < 4000 else 640)
 
 
 def load_nano(root, load, mx, np):
