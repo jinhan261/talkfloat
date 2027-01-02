@@ -4,7 +4,7 @@
 
 1. 用合成内容复现问题，避免把真实会议、账号或凭据加入仓库。
 2. 为存档、字幕配对、音频队列等行为改变补充有意义的测试；纯文字或配色改动检查实际原生界面即可。
-3. 运行 `swift test --package-path native --scratch-path .build-talkfloat`，核对受影响交互。未实测设备、最低系统或云端额度时明确说明。
+3. 运行 `swift test --package-path native --scratch-path .build-talkfloat`，核对受影响交互。未实测设备或最低系统时明确说明。
 4. 暂存后运行 `python3 scripts/check-repository.py` 和 `git diff --cached --check`。新增对外文档需同步检查器的允许范围。
 5. PR 描述说明问题、最终行为和验证结果。不要更改 Bundle ID、钥匙串标识或用户数据路径来解决显示名称问题。
 

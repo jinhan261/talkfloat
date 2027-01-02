@@ -2,16 +2,20 @@ import XCTest
 @testable import SayloriCore
 
 final class TranscriptTests:XCTestCase {
-    private func e(_ type:Int,_ text:String="",_ start:Int=0,_ end:Int=0)throws->ASTEvent {
-        try ASTEvent(data:Proto.number(2,UInt64(type))+Proto.string(4,text)+Proto.number(5,UInt64(start))+Proto.number(6,UInt64(end)))
+    /// One recognized turn. The caller keeps the value to send later revisions of it.
+    private func turn(_ source:String,_ translation:String="",_ start:Int=0,_ end:Int=0,session:String="s",origin:AudioOrigin = .system,final:Bool=true)->CaptionSegment {
+        var item=CaptionSegment(sessionID:session,startMS:start)
+        item.endMS=end;item.origin=origin;item.source=source;item.translation=translation
+        item.sourceFinal=final;item.translationFinal=final && !translation.isEmpty
+        return item
     }
-    func testRecentWindowSkipsEmptyTurnsAndLeavesFullArchiveIntact()throws {
-        var state=CaptionState();state.beginStream("long-meeting")
-        for index in 0..<1000 {
-            try state.apply(e(650,"",index*100))
-            try state.apply(e(652,"Sentence \(index).",index*100,index*100+90))
-        }
-        try state.apply(e(650,"",100000));try state.apply(e(652,"",100000))
+    func testRecentWindowSkipsEmptyTurnsAndLeavesFullArchiveIntact() {
+        var state=CaptionState()
+        for index in 0..<1000 { state.upsertLocal(turn("Sentence \(index).","",index*100,index*100+90)) }
+        // Leaves an empty slot behind, exactly like a withdrawn draft in a meeting.
+        let noise=turn("Obrigado","",100000,100900,final:false)
+        state.upsertLocal(noise)
+        XCTAssertTrue(state.withdrawDraft(noise.id,sessionID:"s"))
         let recent=state.recentSegments(limit:64)
         XCTAssertEqual(recent.count,64)
         XCTAssertEqual(recent.first?.source,"Sentence 936.")
@@ -21,40 +25,35 @@ final class TranscriptTests:XCTestCase {
         XCTAssertTrue(state.recentSegments(limit:0).isEmpty)
         XCTAssertTrue(state.recentSegments(limit:-1).isEmpty)
     }
-    func testRecentWindowIncludesTranslationOnlyAndLatestCorrections()throws {
-        var state=CaptionState();state.beginStream("one")
-        try state.apply(e(653,"",100));try state.apply(e(655,"先到的中文",100,200))
-        try state.apply(e(650,"",100));try state.apply(e(652,"The corrected source.",100,200))
-        try state.apply(e(653,"",300));try state.apply(e(655,"下一句",300,400))
-        XCTAssertEqual(state.recentSegments(limit:10),state.segments)
-        XCTAssertEqual(state.previous,"先到的中文")
-        XCTAssertEqual(state.recentSegments(limit:1).first?.translation,"下一句")
-    }
-    func testTranslationArrivingBehindTwoSourcesStaysPaired()throws {
-        var state=CaptionState();state.beginStream("one")
-        try state.apply(e(650,"",100));try state.apply(e(652,"First.",100,500))
-        try state.apply(e(650,"",600));try state.apply(e(651,"Second",600))
-        try state.apply(e(653,"",100));try state.apply(e(654,"第一",100));try state.apply(e(655,"第一句。",100,500))
+    func testLateTranslationStaysWithItsOwnSentence() {
+        var state=CaptionState()
+        var first=turn("First.","",100,500),second=turn("Second","",600,900,final:false)
+        state.upsertLocal(first);state.upsertLocal(second)
+        first.translation="第一句。";first.translationFinal=true
+        state.upsertLocal(first)
         XCTAssertEqual(state.current?.source,"Second");XCTAssertEqual(state.current?.translation,"")
         XCTAssertEqual(state.context.first?.source,"First.");XCTAssertEqual(state.context.first?.translation,"第一句。")
-        try state.apply(e(652,"Second.",600,1000));try state.apply(e(653,"",600));try state.apply(e(655,"第二句。",600,1000))
+        second.source="Second.";second.sourceFinal=true;second.translation="第二句。";second.translationFinal=true
+        state.upsertLocal(second)
         XCTAssertEqual(state.segments.count,2);XCTAssertEqual(state.current?.translation,"第二句。")
+        XCTAssertEqual(state.previous,"第一句。")
+        XCTAssertEqual(state.recentSegments(limit:10),state.segments)
+        XCTAssertEqual(state.recentSegments(limit:1).first?.translation,"第二句。")
     }
-    func testResumeKeepsHistoryEvenWhenAudioTimestampsRestart()throws {
+    func testResumeKeepsHistoryEvenWhenAudioTimestampsRestart() {
         var state=CaptionState()
-        for session in ["a","b"] {
-            state.beginStream(session)
-            try state.apply(e(650));try state.apply(e(652,"Again."));try state.apply(e(653));try state.apply(e(655,"再来。"))
-        }
+        for session in ["a","b"] { state.upsertLocal(turn("Again.","再来。",session:session)) }
         XCTAssertEqual(state.segments.count,2)
         XCTAssertNotEqual(state.segments[0].sessionID,state.segments[1].sessionID)
         XCTAssertEqual(state.segments.map(\.translation),["再来。","再来。"])
     }
-    func testFinalCorrectionReplacesPartialWithoutLosingOldSentences()throws {
+    func testFinalCorrectionReplacesPartialWithoutLosingOldSentences() {
         var state=CaptionState()
         for index in 0..<20 {
-            try state.apply(e(650,"",index*100));try state.apply(e(651,"Thirteen"));try state.apply(e(652,"Three thousand."))
-            try state.apply(e(653,"",index*100));try state.apply(e(654,"一万三"));try state.apply(e(655,"三千。"))
+            var item=turn("Thirteen","一万三",index*100,index*100+90,final:false)
+            state.upsertLocal(item)
+            item.source="Three thousand.";item.translation="三千。";item.sourceFinal=true;item.translationFinal=true
+            state.upsertLocal(item)
         }
         XCTAssertEqual(state.segments.count,20);XCTAssertEqual(state.context.count,3)
         XCTAssertTrue(state.segments.allSatisfy{$0.source=="Three thousand." && $0.translation=="三千。"})
@@ -62,8 +61,8 @@ final class TranscriptTests:XCTestCase {
     func testArchiveRoundTripAndInterruptedRecovery() async throws {
         let dir=FileManager.default.temporaryDirectory.appendingPathComponent("saylori-test-\(UUID())")
         defer{try? FileManager.default.removeItem(at:dir)}
-        var state=CaptionState();try state.apply(e(650));try state.apply(e(652,"Not thirteen."));try state.apply(e(653));try state.apply(e(654,"不是十三"))
-        var record=MeetingRecord(sourceName:"Chrome");record.segments=state.segments
+        var item=turn("Not thirteen.","不是十三");item.translationFinal=false
+        var record=MeetingRecord(sourceName:"Chrome");record.segments=[item]
         try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
         let store=TranscriptStore(directory:dir,recoveryDirectory:dir.appendingPathComponent(".recovery"))
         let result=try await store.save(record);let md=try XCTUnwrap(result)
@@ -85,17 +84,14 @@ final class TranscriptTests:XCTestCase {
         _ = try await store.save(old)
         XCTAssertTrue(try String(contentsOf:md).contains("状态：已结束"))
     }
-    func testSimultaneousMicrophoneAndSystemNeverCrossPair()throws {
-        func event(_ sid:String,_ type:Int,_ text:String="")throws->ASTEvent {
-            try ASTEvent(data:Proto.bytes(1,Proto.string(1,sid))+Proto.number(2,UInt64(type))+Proto.string(4,text)+Proto.number(5,100))
-        }
-        var state=CaptionState();state.beginStream("speaker");state.beginStream("mic",origin:.microphone)
-        try state.apply(event("speaker",650));try state.apply(event("speaker",651,"Other"))
-        try state.apply(event("mic",650));try state.apply(event("mic",651,"My"))
-        try state.apply(event("speaker",652,"Other voice."));try state.apply(event("mic",652,"My voice."))
-        try state.apply(event("mic",653));try state.apply(event("speaker",653))
-        try state.apply(event("mic",654,"我"));try state.apply(event("speaker",654,"对"))
-        try state.apply(event("mic",655,"我的声音。"));try state.apply(event("speaker",655,"对方声音。"))
+    func testSimultaneousMicrophoneAndSystemNeverCrossPair() {
+        var state=CaptionState()
+        var other=turn("Other","",100,900,session:"speaker",final:false)
+        var mine=turn("My","",100,900,session:"mic",origin:.microphone,final:false)
+        state.upsertLocal(other);state.upsertLocal(mine)
+        mine.source="My voice.";mine.sourceFinal=true;mine.translation="我的声音。";mine.translationFinal=true
+        other.source="Other voice.";other.sourceFinal=true;other.translation="对方声音。";other.translationFinal=true
+        state.upsertLocal(mine);state.upsertLocal(other)
         XCTAssertEqual(state.segments.count,2)
         XCTAssertEqual(state.segments.map(\.translation),["对方声音。","我的声音。"])
         XCTAssertEqual(state.segments.map(\.audioOrigin),[.system,.microphone])
@@ -108,39 +104,24 @@ final class TranscriptTests:XCTestCase {
         let decoded=try JSONDecoder().decode(CaptionSegment.self,from:data)
         XCTAssertNil(decoded.origin);XCTAssertEqual(decoded.audioOrigin,.system)
     }
-    func testExplicitChannelHandlesMissingServerSessionID()throws {
-        var state=CaptionState();state.beginStream("sys");state.beginStream("mic",origin:.microphone)
-        try state.apply(e(650),streamID:"sys");try state.apply(e(650),streamID:"mic")
-        try state.apply(e(652,"You."),streamID:"sys");try state.apply(e(652,"Me."),streamID:"mic")
-        XCTAssertEqual(state.segments.map(\.audioOrigin),[.system,.microphone])
-        XCTAssertEqual(state.segments.map(\.source),["You.","Me."])
-    }
-    func testRetryOnlyTransientFailureAndArchiveDisclosesGap()throws {
-        XCTAssertTrue(SayError.canRetry(SayError.service(55000001,"simul err")))
-        XCTAssertTrue(SayError.canRetry(URLError(.networkConnectionLost)))
-        XCTAssertFalse(SayError.canRetry(SayError.service(45000001,"bad request")))
-        XCTAssertFalse(SayError.canRetry(SayError.message("Permission denied")))
+    func testArchiveDisclosesAnUnfinishedInterruption()throws {
         var record=MeetingRecord(sourceName:"Chrome")
         record.interruptions=[MeetingInterruption(origin:.system,reason:"暂时中断")]
         XCTAssertTrue(record.markdown.contains("未恢复"))
         let decoded=try JSONDecoder().decode(MeetingRecord.self,from:JSONEncoder().encode(record))
         XCTAssertEqual(decoded.interruptions?.count,1)
     }
-    func testEmptyCloudTranslationDoesNotClaimCompletedTranslation()throws {
-        var state=CaptionState();state.beginStream("empty-target")
-        try state.apply(e(650,"",100));try state.apply(e(652,"A recognized sentence.",100,1000))
-        try state.apply(e(653,"",100));try state.apply(e(655,"",100,1000))
-        XCTAssertEqual(state.current?.source,"A recognized sentence.")
-        XCTAssertEqual(state.current?.translation,"");XCTAssertFalse(state.current?.translationFinal ?? true)
+    func testMissingTranslationIsNotShownAsFinishedInTheArchive() {
+        var state=CaptionState();state.upsertLocal(turn("A recognized sentence.","",100,1000))
+        XCTAssertFalse(state.current?.translationFinal ?? true)
         var record=MeetingRecord(sourceName:"麦克风声音");record.segments=state.segments
         XCTAssertTrue(record.markdown.contains("中文（未定稿）：未收到译文"))
     }
-    func testSilentFinalsCannotEraseCurrentCaptionOrPolluteArchive()throws {
-        var state=CaptionState();state.beginStream("s")
-        try state.apply(e(650));try state.apply(e(652,"Hello."));try state.apply(e(653));try state.apply(e(655,"你好。"))
-        try state.apply(e(650,"",1000));try state.apply(e(652,"",1000));try state.apply(e(653,"",1000));try state.apply(e(655,"",1000))
+    func testSilentResultsCannotEraseCurrentCaptionOrPolluteArchive() {
+        var state=CaptionState();state.upsertLocal(turn("Hello.","你好。"))
+        for text in ["","...","。"] { state.upsertLocal(turn(text,"",1000,1900)) }
         XCTAssertEqual(state.current?.source,"Hello.");XCTAssertEqual(state.segments.count,1)
-        try state.apply(e(650,"",2000));try state.apply(e(652,"Next.",2000));try state.apply(e(653,"",2000));try state.apply(e(655,"下一句。",2000))
+        state.upsertLocal(turn("Next.","下一句。",2000,2900))
         XCTAssertEqual(state.segments.count,2);XCTAssertEqual(state.current?.translation,"下一句。")
     }
     func testEmptyConnectionDoesNotCreateMeetingFile() async throws {
@@ -169,12 +150,15 @@ final class SentencePresentationTests:XCTestCase {
         XCTAssertEqual(CaptionPresentation.sentences([a,segment("Next?","下一句？",800,1200,"system")]).count,2)
         XCTAssertEqual(CaptionPresentation.sentences([segment("Done.","完。",0,640),segment("Next?","下一句？",800,1200)]).count,2)
     }
-    func testPreviewStaysAheadAndFinalReplacesIt(){
-        let a=segment("Hello.","你好。",0,1000)
-        var draft=segment("We will discuss","我们将讨论",1100,2500);draft.provisional=true;draft.translationFinal=false
-        XCTAssertEqual(CaptionPresentation.live(cloud:[a],drafts:[draft]).last?.translation,"我们将讨论")
-        let final=segment("We will discuss the budget.","我们将讨论预算。",1100,4000)
-        let result=CaptionPresentation.live(cloud:[a,final],drafts:[draft])
+    func testDraftIsShownUntilItsFinalReplacesIt(){
+        var state=CaptionState();state.upsertLocal(segment("Hello.","你好。",0,1000))
+        var item=segment("We will discuss","我们将讨论",1100,2500);item.sourceFinal=false;item.translationFinal=false;item.provisional=true
+        state.upsertLocal(item)
+        XCTAssertEqual(CaptionPresentation.live(state.segments).last?.translation,"我们将讨论")
+        item.source="We will discuss the budget.";item.translation="我们将讨论预算。";item.endMS=4000
+        item.sourceFinal=true;item.translationFinal=true;item.provisional=nil
+        state.upsertLocal(item)
+        let result=CaptionPresentation.live(state.segments)
         XCTAssertEqual(result.count,2);XCTAssertNil(result.last?.provisional)
         XCTAssertEqual(result.last?.translation,"我们将讨论预算。")
     }
@@ -186,31 +170,11 @@ final class PreviewSafetyTests:XCTestCase {
         XCTAssertEqual(PreviewText.translationInput("The labor market with continued strong job gains and"),"The labor market with continued strong job gains")
         XCTAssertEqual(PreviewText.translationInput("Do you think tomorrow will be raining?",stable:false),"Do you think tomorrow will be raining?")
     }
-    func testEchoPreviewSuppressedButCloudMicRecordRetained(){
+    func testMicrophoneEchoDraftIsHiddenWithoutAClockButAFinalStays(){
         var sys=CaptionSegment(sessionID:"sys",startMS:100);sys.source="Our economy has made considerable progress";sys.endMS=4000;sys.origin = .system
         var mic=sys;mic.id=UUID();mic.sessionID="mic";mic.origin = .microphone;mic.provisional=true;mic.translation="经济已经取得进展";mic.previewUpdatedAt=Date()
-        XCTAssertEqual(CaptionPresentation.live(cloud:[sys],drafts:[mic]).count,1)
+        XCTAssertEqual(CaptionPresentation.live([sys,mic]).count,1)
         mic.provisional=nil;mic.translationFinal=true
-        XCTAssertEqual(CaptionPresentation.live(cloud:[sys,mic],drafts:[]).count,2)
-        XCTAssertFalse(PreviewText.likelyEcho("I disagree with this proposal","Our economy has made considerable progress"))
-    }
-    func testTextConfirmationRetiresPreviewDespiteDifferentTimestamp(){
-        var cloud=CaptionSegment(sessionID:"s",startMS:1000);cloud.source="Good afternoon.";cloud.translation="下午好。";cloud.endMS=2000;cloud.translationFinal=true
-        var preview=cloud;preview.id=UUID();preview.endMS=2900;preview.provisional=true;preview.translationFinal=false
-        XCTAssertEqual(CaptionPresentation.live(cloud:[cloud],drafts:[preview]).count,1)
-    }
-}
-
-final class PreviewAudioGateTests:XCTestCase {
-    func pcm(_ amplitude:Int16)->Data{var value=amplitude;return Data(bytes:&value,count:2)}
-    func testOnlyWeakMicDuringPlaybackIsSuppressedAndLengthPreserved(){
-        let gate=PreviewAudioGate(),quiet=pcm(20),loud=pcm(2000)
-        XCTAssertEqual(gate.microphonePreview(quiet,now:1),quiet)
-        gate.observeSystem(loud,now:2)
-        XCTAssertEqual(gate.microphonePreview(quiet,now:2.1),Data(count:2))
-        XCTAssertEqual(gate.microphonePreview(loud,now:2.2),loud)
-        XCTAssertEqual(gate.microphonePreview(quiet,now:2.3),quiet) // hold soft word endings
-        XCTAssertEqual(gate.microphonePreview(quiet,now:3),quiet) // playback ended
-        XCTAssertEqual(gate.suppressedPackets,1)
+        XCTAssertEqual(CaptionPresentation.live([sys,mic]).count,2)
     }
 }

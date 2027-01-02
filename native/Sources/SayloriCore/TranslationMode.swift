@@ -1,10 +1,31 @@
 import Foundation
 
 public enum TranslationMode:String,Codable,CaseIterable,Sendable {
-    case local, doubao
-    public var title:String{self == .local ? "本地模型":"豆包云端"}
-    public var requiresCredentials:Bool{self == .doubao}
-    public var detail:String{self == .local ? "在这台 Mac 翻译，不上传声音":"声音发送至豆包，按服务用量计费"}
+    case local, cohereNano = "cohere-nano"
+
+    public init?(selection: String) {
+        self.init(rawValue: selection == "cohere" ? "cohere-nano" : selection)
+    }
+
+    public var isCohere: Bool { self == .cohereNano }
+    public var label:String {
+        switch self {
+        case .local: return "Apple 本地"
+        case .cohereNano: return "Cohere Nano"
+        }
+    }
+    public var title:String {
+        switch self {
+        case .local: return "本地模型（Apple）"
+        case .cohereNano: return "本地模型（Cohere Transcribe 2 Nano，预览与定稿）"
+        }
+    }
+    public var detail:String {
+        switch self {
+        case .local: return "Apple 识别英语并在本机翻译"
+        case .cohereNano: return "Nano 负责预览和定稿，Apple 在本机翻译"
+        }
+    }
 }
 
 /// Stable source finals must survive newer partial hypotheses. A failed/slow
@@ -13,7 +34,11 @@ public struct LocalTranslationQueue:Sendable {
     private var finals:[CaptionSegment]=[]
     private var draft:CaptionSegment?
     public init(){}
+    public var hasFinal:Bool{!finals.isEmpty}
     public var count:Int{finals.count+(draft == nil ? 0:1)}
+    public mutating func discardDraft(_ id: UUID) {
+        if draft?.id == id { draft = nil }
+    }
     public mutating func enqueue(_ item:CaptionSegment)throws {
         if item.sourceFinal {
             if draft?.id==item.id{draft=nil}

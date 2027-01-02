@@ -35,15 +35,21 @@ struct AppearanceSettings:View {
                         .accessibilityLabel("背景不透明度").controlSize(.small)
                 }.padding(12)
                 Divider().padding(.horizontal,12)
-                HStack{Text("文字大小");Spacer();ChoiceStrip(title:"字幕字号",options:[(24.0,"小"),(30.0,"中"),(36.0,"大")],selection:$model.fontSize).frame(width:138)}.padding(.horizontal,12).padding(.vertical,9)
+                HStack{Text("文字大小");Spacer();ChoiceStrip(title:"字幕字号",options:[(24.0,"小"),(30.0,"中"),(36.0,"大"),(44.0,"特大")],selection:$model.fontSize).frame(width:184)}.padding(.horizontal,12).padding(.vertical,9)
                 Divider().padding(.horizontal,12)
-                HStack{Text("显示英语原文");Spacer();Toggle("显示英语原文",isOn:$model.showSource).labelsHidden().toggleStyle(.switch).controlSize(.mini)}.padding(12)
+                HStack {
+                    Text("字幕布局")
+                    Spacer()
+                    ChoiceStrip(title: "字幕布局", options: [(false, "展开"), (true, "精简")], selection: $model.compact).frame(width: 138)
+                }.padding(.horizontal, 12).padding(.vertical, 9)
+                Divider().padding(.horizontal,12)
+                HStack{Text("显示原文");Spacer();Toggle("显示英语原文",isOn:$model.showSource).labelsHidden().toggleStyle(.switch).controlSize(.mini)}.padding(12)
             }.font(.system(size:11.5)).modifier(CardSurface())
             HStack{
                 Button("打开字幕预览"){model.previewCaption()}.disabled(model.hasMeeting || model.busy)
                 Spacer()
                 Button("字幕归位"){if !model.visible && !model.hasMeeting{model.previewCaption()};model.resetCaption()}
-            }.buttonStyle(.plain).foregroundStyle(Brand.accent).font(.system(size:11)).padding(.horizontal,2)
+            }.disabled(model.shield).buttonStyle(.plain).foregroundStyle(Brand.accent).font(.system(size:11)).padding(.horizontal,2)
         }
     }
 }

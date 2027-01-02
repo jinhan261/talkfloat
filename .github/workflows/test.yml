@@ -1,0 +1,25 @@
+name: TalkFloat checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check repository scope
+        run: python3 -B scripts/check-repository.py
+      - name: Test recognition worker and evaluation scripts
+        run: python3 -B -m unittest discover -s scripts/tests
+      - name: Run core and macOS app tests
+        run: swift test --package-path native --scratch-path .build-talkfloat --arch arm64

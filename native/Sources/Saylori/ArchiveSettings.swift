@@ -28,17 +28,18 @@ struct ArchiveSettings:View {
     var body:some View {
         VStack(alignment:.leading,spacing:20){
             VStack(alignment:.leading,spacing:6){
-                Text("保存会议记录").font(.system(size:13,weight:.semibold))
-                Text("原文与中文译文自动保存为 Markdown 文档。")
-                    .font(.system(size:12)).foregroundStyle(.secondary).lineSpacing(3)
-                    .fixedSize(horizontal:false,vertical:true)
+                Toggle("隐私模式", isOn: Binding(get: { model.privacy }, set: model.setPrivacy))
+                    .toggleStyle(.switch).controlSize(.small).disabled(!model.canChangeMode)
+                Text("开启后不保存文字或恢复副本。此选择持续生效，会议期间不能更改。")
+                    .font(.system(size:12)).foregroundStyle(.secondary).lineSpacing(3).fixedSize(horizontal:false,vertical:true)
+                Button("查看会议记录…") { model.onLibrary?() }.disabled(model.shield)
             }
             VStack(alignment:.leading,spacing:8){
                 Text("存储位置").font(.system(size:11,weight:.medium)).foregroundStyle(.secondary)
                     .padding(.leading,2)
                 ArchiveLocationRow(directory:model.archiveDirectory,canChange:model.canChangeArchiveDirectory){model.chooseArchiveDirectory()}
                 HStack {
-                    Button("在 Finder 中打开"){model.openArchiveFolder()}
+                    Button("在 Finder 中打开"){model.openArchiveFolder()}.disabled(model.shield)
                     Spacer()
                     Button("恢复默认"){Task{await model.setArchiveDirectory(TranscriptStore.defaultDirectory)}}
                         .disabled(!model.canChangeArchiveDirectory || model.archiveDirectory == TranscriptStore.defaultDirectory)

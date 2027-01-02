@@ -1,6 +1,6 @@
 // swift-tools-version: 6.0
 import PackageDescription
-let package = Package(name: "TalkFloat", platforms: [.macOS("14.2")], products: [
+let package = Package(name: "TalkFloat", platforms: [.macOS("26.4")], products: [
     .executable(name: "TalkFloat", targets: ["TalkFloat"]),
     .executable(name: "SayloriCheck", targets: ["SayloriCheck"])
 ], dependencies: [
@@ -11,5 +11,6 @@ let package = Package(name: "TalkFloat", platforms: [.macOS("14.2")], products: 
     .target(name: "SayloriCore", dependencies: ["AudioRing","SpeexDSP"]),
     .executableTarget(name: "TalkFloat", dependencies: ["SayloriCore", .product(name: "Sparkle", package: "Sparkle")], path: "Sources/Saylori", linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]),
     .executableTarget(name: "SayloriCheck", dependencies: ["SayloriCore"]),
+    .testTarget(name: "TalkFloatTests", dependencies: ["TalkFloat", "SayloriCore"]),
     .testTarget(name: "SayloriCoreTests", dependencies: ["SayloriCore", "AudioRing"])
 ], swiftLanguageModes: [.v5])

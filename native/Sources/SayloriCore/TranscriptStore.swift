@@ -9,6 +9,7 @@ public actor TranscriptStore {
     private let recoveryDirectory:URL
     private var revisions:[UUID:Int]=[:]
     private var completed:Set<UUID>=[]
+    private var lastExport: [UUID: ContinuousClock.Instant] = [:]
     struct Checkpoint:Codable {var record:MeetingRecord;var destination:URL}
 
     public init(directory:URL=defaultDirectory,recoveryDirectory:URL=defaultRecoveryDirectory){
@@ -24,6 +25,9 @@ public actor TranscriptStore {
         try FileManager.default.removeItem(at:probe)
         directory=url
     }
+    /// The user chose to continue a meeting which was just ended. Later
+    /// revisions of the same record may be written again.
+    public func reopen(_ id: UUID) { completed.remove(id) }
     private func checkpointURL(_ id:UUID)->URL{recoveryDirectory.appendingPathComponent(id.uuidString).appendingPathExtension("plist")}
     private func writePrivate(_ data:Data,to url:URL)throws{
         try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
@@ -34,32 +38,73 @@ public actor TranscriptStore {
         let formatter=DateFormatter();formatter.locale=Locale(identifier:"en_US_POSIX");formatter.dateFormat="yyyyMMdd-HHmmss"
         return "\(formatter.string(from:record.startedAt))-\(record.id.uuidString.prefix(8)).md"
     }
-    public func save(_ record:MeetingRecord) throws -> URL? {
-        try save(record,to:directory)
+    public func save(_ record: MeetingRecord, autosaving: Bool = false) throws -> URL? {
+        try save(record, to: directory, autosaving: autosaving)
     }
-    private func save(_ input:MeetingRecord,to destination:URL)throws->URL? {
-        guard input.hasText,!completed.contains(input.id),input.revision >= (revisions[input.id] ?? -1) else{return nil}
-        var record=input
-        let echoes=SystemEchoMatcher.matches(in:record.segments)
-        for i in record.segments.indices{record.segments[i].possibleEchoOf=echoes[record.segments[i].id]}
-        let encoder=PropertyListEncoder();encoder.outputFormat = .binary
-        try writePrivate(encoder.encode(Checkpoint(record:record,destination:destination)),to:checkpointURL(record.id))
-        // Advance even when the destination write fails: an older autosave must
-        // never replace the newer recovery checkpoint after that failure.
-        revisions[record.id]=record.revision
+    private func save(_ input: MeetingRecord, to destination: URL, autosaving: Bool = false,
+                      recovering: Bool = false, redirect: Bool = false) throws -> URL? {
+        guard input.hasText || revisions[input.id] != nil || recovering,
+              !completed.contains(input.id),input.revision >= (revisions[input.id] ?? -1) else{return nil}
+        // Keep one-second recovery snapshots even while deferring the
+        // human-readable export. Recompute echo flags before any export.
+        let deferExport = autosaving && input.endedAt == nil && input.hasText &&
+            lastExport[input.id].map { $0.duration(to: .now) < .seconds(15) } == true
+        var record = input
+        if !deferExport {
+            let echoes = SystemEchoMatcher.matches(in: record.segments)
+            for i in record.segments.indices { record.segments[i].possibleEchoOf = echoes[record.segments[i].id] }
+        }
+        if !recovering {
+            let encoder = PropertyListEncoder()
+            encoder.outputFormat = .binary
+            let snapshot = Checkpoint(record: record, destination: destination)
+            try writePrivate(encoder.encode(snapshot), to: checkpointURL(input.id))
+        }
+        revisions[input.id] = input.revision
+        if deferExport { return nil }
+        lastExport[input.id] = nil
         if destination == Self.defaultDirectory {
             try FileManager.default.createDirectory(at:destination,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
         }
         let markdown=destination.appendingPathComponent(filename(record))
-        try Data(record.markdown.utf8).write(to:markdown,options:.atomic)
-        try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:markdown.path)
+        let content = record.markdown
+        let data = Data(content.utf8)
+        if redirect || (recovering && !FileManager.default.fileExists(atPath: markdown.path)) {
+            // Never overwrite a collision when redirecting or creating a
+            // missing recovery target, including a dangling symbolic link.
+            let temporary = destination.appendingPathComponent(".talkfloat-recovery-\(UUID())")
+            try data.write(to: temporary, options: .withoutOverwriting)
+            defer { try? FileManager.default.removeItem(at: temporary) }
+            try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:temporary.path)
+            try FileManager.default.moveItem(at: temporary, to: markdown)
+        } else {
+            if recovering { try checkRecoveryTarget(markdown, expected: content) }
+            try data.write(to: markdown, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:markdown.path)
+        }
+        if recovering, try Data(contentsOf: markdown) != data { throw CocoaError(.fileWriteUnknown) }
+        if record.endedAt == nil { lastExport[input.id] = .now }
         if record.endedAt != nil {
             try FileManager.default.removeItem(at:checkpointURL(record.id))
             completed.insert(record.id)
         }
         return markdown
     }
-    public func recoverInterrupted(legacyDirectory:URL?=nil) throws {
+
+    // The original path may have been reused after a crash. Match only the
+    // stable header (app format, start time, source) because the latest private
+    // checkpoint may legitimately contain newer text than the file on disk.
+    private func checkRecoveryTarget(_ url: URL, expected: String) throws {
+        let flags = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard flags.isRegularFile == true, flags.isSymbolicLink == false,
+              let marker = expected.range(of: "\n状态：") else { throw CocoaError(.fileWriteFileExists) }
+        let header = Data(expected[..<marker.upperBound].utf8)
+        let reader = try FileHandle(forReadingFrom: url)
+        defer { try? reader.close() }
+        guard try reader.read(upToCount: header.count) == header else { throw CocoaError(.fileWriteFileExists) }
+    }
+
+    public func recoverInterrupted(legacyDirectory: URL? = nil, useCurrentDirectory: Bool = false) throws {
         if let legacyDirectory{try migrateLegacy(in:legacyDirectory)}
         guard FileManager.default.fileExists(atPath:recoveryDirectory.path) else{return}
         var firstError:Error?
@@ -72,7 +117,9 @@ public actor TranscriptStore {
                     record.status="意外退出 · 已恢复收到的内容"
                     record.endedAt=record.segments.last?.receivedAt ?? record.startedAt
                 }
-                _ = try save(record,to:checkpoint.destination)
+                let redirect = useCurrentDirectory && directory.standardizedFileURL.path != checkpoint.destination.standardizedFileURL.path
+                _ = try save(record, to: redirect ? directory : checkpoint.destination,
+                             recovering: true, redirect: redirect)
             }catch{if firstError==nil{firstError=error}}
         }
         if let firstError{throw firstError}

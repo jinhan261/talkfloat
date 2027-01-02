@@ -2,7 +2,7 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 struct SayRing { float *samples; size_t capacity; unsigned channels; int interleaved; int selectedChannel;
- _Atomic size_t read; _Atomic size_t write; _Atomic int overflow; _Atomic size_t maxFrames; _Atomic size_t maxDeclared; };
+ _Atomic size_t read; _Atomic size_t write; _Atomic size_t lost; _Atomic size_t maxFrames; _Atomic size_t maxDeclared; };
 SayRing *say_ring_create(size_t capacity, unsigned channels, int interleaved) {
  SayRing *r=calloc(1,sizeof(SayRing)); if(!r) return NULL;
  r->samples=calloc(capacity,sizeof(float)); if(!r->samples){free(r);return NULL;}
@@ -15,11 +15,12 @@ SayRing *say_ring_create_channel(size_t capacity,unsigned channels,int interleav
  return r;
 }
 void say_ring_destroy(SayRing *r){if(r){free(r->samples);free(r);}}
-int say_ring_overflow(SayRing *r){return atomic_load(&r->overflow);}
+int say_ring_overflow(SayRing *r){return atomic_load(&r->lost)!=0;}
+size_t say_ring_take_lost(SayRing *r){return atomic_exchange(&r->lost,0);}
 void say_ring_discard(SayRing *r){
  size_t wr=atomic_load_explicit(&r->write,memory_order_acquire);
  atomic_store_explicit(&r->read,wr,memory_order_release);
- atomic_store(&r->overflow,0);
+ atomic_store(&r->lost,0);
 }
 size_t say_ring_read(SayRing *r,float *dst,size_t cap){
  size_t rd=atomic_load_explicit(&r->read,memory_order_relaxed);
@@ -42,7 +43,7 @@ void say_ring_write_frames(SayRing *r,const AudioBufferList *in,size_t limit){
  if(n>atomic_load(&r->maxFrames))atomic_store(&r->maxFrames,n);
  size_t wr=atomic_load_explicit(&r->write,memory_order_relaxed);
  size_t rd=atomic_load_explicit(&r->read,memory_order_acquire);
- if(n>r->capacity-(wr-rd)){atomic_store(&r->overflow,1);return;}
+ if(n>r->capacity-(wr-rd)){atomic_fetch_add(&r->lost,n);return;}
  for(size_t i=0;i<n;i++){
   float v=0;
   for(unsigned c=0;c<ch;c++){

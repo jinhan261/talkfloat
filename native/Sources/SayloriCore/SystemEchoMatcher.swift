@@ -1,67 +1,182 @@
 import Foundation
 
 /// Deduplicate overlapping transcriptions, not speakers. The two capture streams
-/// have different sample-zero clocks; arrival order is not evidence of echo.
+/// have different sample-zero clocks. A late packet can belong to an earlier turn.
 public enum SystemEchoMatcher {
-    public static func matches(in segments:[CaptionSegment])->[UUID:UUID]{
-        let references=segments.filter{$0.audioOrigin == .system && !$0.source.isEmpty}
-        var result:[UUID:UUID]=[:]
+    public static func matches(in segments: [CaptionSegment]) -> [UUID: UUID] {
+        guard segments.contains(where: { $0.audioOrigin == .microphone && !$0.source.isEmpty }) else { return [:] }
+        let index = ReferenceIndex(segments)
+        var result: [UUID: UUID] = [:]
         for mic in segments where mic.audioOrigin == .microphone && !mic.source.isEmpty {
-            let nearby=references.filter{overlaps(mic,$0)}
-            if let match=nearby.first(where:{sameUtterance(mic.source,$0.source,acousticConfidence:mic.playbackConfidence ?? 0)}) {
-                result[mic.id]=match.id
-            }else if nearby.count>1 {
-                // ASR providers may split the same utterance at different boundaries.
-                let ordered=nearby.sorted{($0.audioEpoch ?? $0.receivedAt.timeIntervalSince1970)+Double($0.startMS)/1000<($1.audioEpoch ?? $1.receivedAt.timeIntervalSince1970)+Double($1.startMS)/1000}
-                if sameUtterance(mic.source,ordered.map(\.source).joined(separator:" "),acousticConfidence:mic.playbackConfidence ?? 0){result[mic.id]=ordered[0].id}
+            let nearby = index.candidates(for: mic)
+            guard !nearby.isEmpty else { continue }
+            let spoken = words(mic.source)
+            let confidence = mic.playbackConfidence ?? 0
+            if let match = nearby.first(where: { matches(spoken, segments[$0].source, confidence) }) {
+                result[mic.id] = segments[match].id
+            } else if nearby.count > 1 {
+                // ASR may split the same utterance at different boundaries.
+                // Join in spoken order, preserving receipt order for ties.
+                let ordered = nearby.sorted { start(segments[$0]) < start(segments[$1]) }
+                if matches(spoken, ordered.map({ segments[$0].source }).joined(separator: " "), confidence) {
+                    result[mic.id] = segments[ordered[0]].id
+                }
             }
         }
         return result
     }
-    private static func overlaps(_ mic:CaptionSegment,_ system:CaptionSegment)->Bool {
-        guard let m=mic.audioEpoch,let s=system.audioEpoch else {
-            // Legacy records lack a shared clock: never silently hide finalized mic text.
-            return mic.provisional == true && abs((mic.previewUpdatedAt ?? mic.receivedAt).timeIntervalSince(system.previewUpdatedAt ?? system.receivedAt))<3
-        }
-        let m0=m+Double(mic.startMS)/1000
-        let m1=m+Double(max(mic.startMS+80,mic.endMS))/1000
-        let s0=s+Double(system.startMS)/1000
-        let s1=s+Double(max(system.startMS+80,system.endMS))/1000
-        return m0<s1+0.6 && s0<m1+0.6
+
+    private static func start(_ item: CaptionSegment) -> Double {
+        (item.audioEpoch ?? item.receivedAt.timeIntervalSince1970) + Double(item.startMS) / 1000
     }
-    public static func sameUtterance(_ microphone:String,_ system:String,acousticConfidence:Double=0)->Bool {
-        func words(_ text:String)->[String]{
-            var value=text.lowercased().replacingOccurrences(of:"’",with:"'")
-            for (a,b) in [("won't","will not"),("can't","can not"),("n't"," not")]{value=value.replacingOccurrences(of:a,with:b)}
-            return PreviewText.normalized(value).split(separator:" ").map(String.init)
+
+    /// Index the system track once per snapshot. In the start-sorted array,
+    /// each midpoint also stores the latest end in its subtree. This skips
+    /// disjoint spans even if ASR delivered a long overlapping turn out of order.
+    struct ReferenceIndex {
+        private struct Span {
+            let index: Int
+            let start: Double
+            let end: Double
+            var latestEnd = -Double.infinity
         }
-        let a=words(microphone),b=words(system)
-        guard a.count>=3,b.count>=3,a.joined().count>=12 else{return false}
-        let negations:Set<String>=["no","not","never","neither","nor"]
+        private struct Stamp {
+            let index: Int
+            let time: Date
+        }
+        private var spans: [Span] = []
+        private var clocked: [Stamp] = []
+        private var legacy: [Stamp] = []
+
+        private static func bounds(_ item: CaptionSegment) -> (start: Double, end: Double)? {
+            guard let epoch = item.audioEpoch, epoch.isFinite else { return nil }
+            let end = max(Double(item.startMS) + 80, Double(item.endMS))
+            return (epoch + Double(item.startMS) / 1000, epoch + end / 1000 + 0.6)
+        }
+
+        init(_ items: [CaptionSegment]) {
+            // Only a provisional mic segment without a clock needs the
+            // receipt times of *clocked* system segments.
+            let needClocked = items.contains {
+                $0.audioOrigin == .microphone && $0.provisional == true && $0.audioEpoch == nil
+            }
+            for (index, item) in items.enumerated() where item.audioOrigin == .system && !item.source.isEmpty {
+                if let time = Self.bounds(item) {
+                    spans.append(Span(index: index, start: time.start, end: time.end))
+                }
+                if item.audioEpoch == nil {
+                    legacy.append(Stamp(index: index, time: item.previewUpdatedAt ?? item.receivedAt))
+                } else if needClocked {
+                    clocked.append(Stamp(index: index, time: item.previewUpdatedAt ?? item.receivedAt))
+                }
+            }
+            spans.sort { $0.start < $1.start }
+            _ = markLatestEnds(in: spans.indices)
+            legacy.sort { $0.time < $1.time }
+            clocked.sort { $0.time < $1.time }
+        }
+
+        private mutating func markLatestEnds(in range: Range<Int>) -> Double {
+            guard !range.isEmpty else { return -.infinity }
+            let mid = range.lowerBound + range.count / 2
+            let left = markLatestEnds(in: range.lowerBound..<mid)
+            let right = markLatestEnds(in: (mid + 1)..<range.upperBound)
+            let latest = max(spans[mid].end, left, right)
+            spans[mid].latestEnd = latest
+            return latest
+        }
+
+        private func search(_ range: Range<Int>, start: Double, end: Double, into hits: inout [Int]) {
+            guard !range.isEmpty, spans[range.lowerBound].start < end else { return }
+            let mid = range.lowerBound + range.count / 2
+            let span = spans[mid]
+            guard span.latestEnd > start else { return }
+            search(range.lowerBound..<mid, start: start, end: end, into: &hits)
+            guard span.start < end else { return }
+            if start < span.end { hits.append(span.index) }
+            search((mid + 1)..<range.upperBound, start: start, end: end, into: &hits)
+        }
+
+        private func arrivals(_ stamps: [Stamp], near time: Date, into hits: inout [Int]) {
+            var lo = 0, hi = stamps.count
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2
+                if time.timeIntervalSince(stamps[mid].time) >= 3 { lo = mid + 1 } else { hi = mid }
+            }
+            while lo < stamps.count, stamps[lo].time.timeIntervalSince(time) < 3 {
+                hits.append(stamps[lo].index)
+                lo += 1
+            }
+        }
+
+        func candidates(for mic: CaptionSegment) -> [Int] {
+            var hits: [Int] = []
+            if let time = Self.bounds(mic) {
+                search(spans.indices, start: time.start, end: time.end, into: &hits)
+            }
+            // Use receipt time only if at least one clock is missing. Never
+            // hide finalized legacy mic text based on proximity alone.
+            if mic.provisional == true {
+                let time = mic.previewUpdatedAt ?? mic.receivedAt
+                arrivals(legacy, near: time, into: &hits)
+                if mic.audioEpoch == nil { arrivals(clocked, near: time, into: &hits) }
+            }
+            // A single exact match wins by input order, not by clock order.
+            hits.sort()
+            return hits
+        }
+    }
+
+    private static let negations: Set<String> = ["no", "not", "never", "neither", "nor"]
+    private static let numbers: Set<String> = [
+        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+        "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen",
+        "eighteen", "nineteen", "twenty", "thirty", "forty", "fifty", "hundred", "thousand",
+        "million", "billion"
+    ]
+
+    private static func words(_ text: String) -> [String] {
+        var value = text.lowercased().replacingOccurrences(of: "’", with: "'")
+        for (a, b) in [("won't", "will not"), ("can't", "can not"), ("n't", " not")] {
+            value = value.replacingOccurrences(of: a, with: b)
+        }
+        return PreviewText.normalized(value).split(separator: " ").map(String.init)
+    }
+
+    public static func sameUtterance(_ microphone: String, _ system: String, acousticConfidence: Double = 0) -> Bool {
+        matches(words(microphone), system, acousticConfidence)
+    }
+
+    private static func matches(_ a: [String], _ system: String, _ acousticConfidence: Double) -> Bool {
+        guard a.count >= 3, a.joined().count >= 12 else { return false }
+        let b = words(system)
+        let required = acousticConfidence >= 0.86 ? 0.64 : (acousticConfidence >= 0.72 ? 0.76 : 0.88)
+        guard b.count >= 3, Double(b.count) / Double(a.count) >= required else { return false }
         // Compare an exact excerpt with its local context. A negation elsewhere
         // in a long system segment must not turn an identical excerpt into a
         // supposedly independent microphone utterance.
-        if b.count>=a.count {
-            for start in 0...(b.count-a.count) where Array(b[start..<start+a.count])==a {
-                let preceding=b[max(0,start-2)..<start]
-                if Set(a).intersection(negations).isEmpty && !Set(preceding).intersection(negations).isEmpty{continue}
+        if b.count >= a.count {
+            for start in 0...(b.count-a.count) where b[start..<start+a.count].elementsEqual(a) {
+                let preceding = b[max(0,start-2)..<start]
+                if !a.contains(where: negations.contains) && preceding.contains(where: negations.contains) { continue }
                 return true
             }
         }
-        if acousticConfidence<0.86,Set(a).intersection(negations) != Set(b).intersection(negations){return false}
-        let numbers:Set<String>=["zero","one","two","three","four","five","six","seven","eight","nine","ten","eleven","twelve","thirteen","fourteen","fifteen","sixteen","seventeen","eighteen","nineteen","twenty","thirty","forty","fifty","hundred","thousand","million","billion"]
-        func numeric(_ words:[String])->Set<String>{Set(words.filter{numbers.contains($0) || $0.contains(where:\.isNumber)})}
-        if acousticConfidence<0.86,!numeric(a).isSubset(of:numeric(b)){return false}
+        if acousticConfidence < 0.86, Set(a).intersection(negations) != Set(b).intersection(negations) { return false }
+        func numeric(_ words: [String]) -> Set<String> {
+            Set(words.filter { numbers.contains($0) || $0.contains(where: \.isNumber) })
+        }
+        if acousticConfidence < 0.86, !numeric(a).isSubset(of: numeric(b)) { return false }
         // Ordered coverage preserves an independent response with similar vocabulary.
-        var row=Array(repeating:0,count:b.count+1)
+        var row = Array(repeating: 0, count: b.count + 1)
         for word in a {
-            var previous=0
+            var previous = 0
             for j in b.indices {
-                let old=row[j+1]
-                row[j+1]=word==b[j] ? previous+1:max(row[j],row[j+1]);previous=old
+                let old = row[j+1]
+                row[j+1] = word == b[j] ? previous+1 : max(row[j],row[j+1])
+                previous = old
             }
         }
-        let coverage=Double(row[b.count])/Double(a.count)
-        return coverage >= (acousticConfidence>=0.86 ? 0.64:(acousticConfidence>=0.72 ? 0.76:0.88))
+        return Double(row[b.count]) / Double(a.count) >= required
     }
 }

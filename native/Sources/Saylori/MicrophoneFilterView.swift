@@ -5,20 +5,29 @@ import SayloriCore
 struct MicrophoneSection:View {
     @ObservedObject var model:SessionModel
     @State var expanded=false
+    var showFilter=false
+    // Say what the current engine can do. Apple's English model turns Mandarin
+    // into unrelated English words.
+    private var languages:String {
+        switch model.mode {
+        case .local: return "只识别我说的英语，不支持中文"
+        case .cohereNano: return "支持我说的英语和中文"
+        }
+    }
     var body:some View {
         VStack(spacing:0){
             HStack(spacing:10){
                 InputGlyph(symbol:"mic",enabled:model.microphoneEnabled,tint:Brand.microphone)
                 VStack(alignment:.leading,spacing:4){
-                    Text("麦克风声音").font(.system(size:12,weight:.medium))
-                    Text(model.microphoneEnabled ? (model.microphoneBusy ? "正在连接…":model.microphoneDevice):"同时翻译你的英语发言")
+                    Text("同时收听麦克风").font(.system(size:12,weight:.medium))
+                    Text(model.microphoneEnabled ? (model.microphoneTrouble == .recovering ? "正在恢复…":model.microphoneBusy ? "正在连接…":model.microphoneDevice):languages)
                         .font(.system(size:11)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength:4)
-                Toggle("麦克风声音",isOn:Binding(get:{model.microphoneEnabled},set:{model.setMicrophone($0)})).labelsHidden()
+                Toggle("同时收听麦克风",isOn:Binding(get:{model.microphoneEnabled},set:{model.setMicrophone($0)})).labelsHidden()
                     .toggleStyle(.switch).controlSize(.mini).disabled(model.busy || model.microphoneBusy)
             }.padding(12).help("跟随 macOS 当前输入设备；语音突显可减少背景声音。")
-            if model.microphoneEnabled {
+            if showFilter && model.microphoneEnabled {
                 Button{expanded.toggle()}label:{
                     HStack(spacing:6){
                         Text("背景声过滤")
@@ -29,7 +38,7 @@ struct MicrophoneSection:View {
                 }.buttonStyle(QuietButtonStyle()).padding(.leading,46).padding(.trailing,12).padding(.bottom,expanded ? 4:10)
                     .accessibilityLabel("调节背景声过滤").accessibilityValue(expanded ? "已展开":"已收起")
                 if expanded {
-                    MicrophoneFilterView(model:model)
+                    MicrophoneFilterView(model:model,meter:model.meter)
                     HStack(spacing:6){
                         Text(model.microphoneProcessingLabel).font(.system(size:11)).foregroundStyle(.secondary)
                         Spacer(minLength:4)
@@ -48,6 +57,7 @@ struct MicrophoneSection:View {
 
 struct MicrophoneFilterView:View {
     @ObservedObject var model:SessionModel
+    @ObservedObject var meter:MicrophoneMeter
     var body:some View {
         VStack(alignment:.leading,spacing:8){
             HStack {
@@ -70,14 +80,14 @@ struct MicrophoneFilterView:View {
                     Canvas{context,size in
                         let y=(size.height-4)/2
                         let width=size.width
-                        let amount=max(0,min(1,(model.microphoneRMSDB+60)/60))
+                        let amount=max(0,min(1,(meter.rmsDB+60)/60))
                         let marker=max(0,min(1,(model.microphoneThresholdDB+60)/60))
                         context.fill(Path(roundedRect:CGRect(x:0,y:y,width:width,height:4),cornerRadius:2),with:.color(.primary.opacity(0.08)))
-                        context.fill(Path(roundedRect:CGRect(x:0,y:y,width:width*amount,height:4),cornerRadius:2),with:.color(model.microphonePassing ? Brand.accent:.secondary.opacity(0.5)))
+                        context.fill(Path(roundedRect:CGRect(x:0,y:y,width:width*amount,height:4),cornerRadius:2),with:.color(meter.passing ? Brand.accent:.secondary.opacity(0.5)))
                         context.fill(Path(roundedRect:CGRect(x:width*marker-1,y:0,width:2,height:size.height),cornerRadius:1),with:.color(.primary.opacity(0.6)))
                     }.frame(height:10).accessibilityHidden(true)
                     HStack(spacing:4){
-                        Text(model.microphoneRMSDB < -60 ? "低于 −60 dB":"\(Int(model.microphoneRMSDB.rounded())) dB").monospacedDigit()
+                        Text(meter.rmsDB < -60 ? "低于 −60 dB":"\(Int(meter.rmsDB.rounded())) dB").monospacedDigit()
                         Spacer(minLength:2)
                         Text(model.microphoneGateLabel)
                     }.font(.system(size:11)).foregroundStyle(.secondary)

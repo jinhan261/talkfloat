@@ -16,11 +16,12 @@ enum Brand {
     }
     static let accent=Color(nsColor:accentNS)
     static let mark=Color.primary
-    static let microphone=Color(nsColor:NSColor(name:nil){appearance in
+    static let microphone=Color(nsColor:microphoneNS)
+    static let microphoneNS=NSColor(name:nil){appearance in
         appearance.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua
             ? NSColor(srgbRed:0.84,green:0.68,blue:0.45,alpha:1)
             : NSColor(srgbRed:0.55,green:0.36,blue:0.17,alpha:1)
-    })
+    }
     static func neutral(_ light:CGFloat,_ dark:CGFloat)->Color {
         Color(nsColor:NSColor(name:nil){$0.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua ? NSColor(white:dark,alpha:1):NSColor(white:light,alpha:1)})
     }

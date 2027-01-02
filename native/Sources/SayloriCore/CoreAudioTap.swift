@@ -1,6 +1,7 @@
 import Foundation
 import CoreAudio
 import AVFoundation
+import AppKit
 import AudioRing
 import os
 
@@ -33,20 +34,19 @@ public final class CoreAudioTap: @unchecked Sendable {
     private var io: AudioDeviceIOProcID?
     private var ring: OpaquePointer?
     private var timer: DispatchSourceTimer?
-    private var converter: AVAudioConverter?
-    private var input: AVAudioPCMBuffer?
-    private var output: AVAudioPCMBuffer?
+    private var resampler: TapResampler?
     private var pending = Data()
+    // Bytes captured before `pending`, including any which were lost.
+    private var position = 0
     private var lastLevel = 0.0
     private var formatListener: AudioObjectPropertyListenerBlock?
     private var processListener: AudioObjectPropertyListenerBlock?
     private var selectedProcesses: Set<AudioObjectID> = []
     private var source = AudioSource.system
     private var description: CATapDescription?
-    private var tapFormat = AudioStreamBasicDescription()
 
     public init() {
-        let pair = AsyncThrowingStream<AudioPacket, Error>.makeStream(bufferingPolicy: .bufferingOldest(4))
+        let pair = AsyncThrowingStream<AudioPacket, Error>.makeStream(bufferingPolicy: .bufferingNewest(AudioPacket.buffered))
         frames = pair.stream; continuation = pair.continuation
     }
     private var isStopped: Bool { lock.withLock { stopped } }
@@ -81,8 +81,47 @@ public final class CoreAudioTap: @unchecked Sendable {
         _ = AudioObjectGetPropertyData(process, &a, 0, nil, &size, &pid)
         return pid
     }
-    private static func matches(_ bundle: String, source: AudioSource) -> Bool {
-        bundle == source.id || bundle.hasPrefix(source.id + ".")
+    // Safari and other WebKit apps play through a system process which shares
+    // one bundle ID across every host app. Only the responsible process tells
+    // them apart. The symbol is private, so a missing one means "unknown".
+    private static let responsiblePID: (@convention(c) (pid_t) -> pid_t)? = {
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid") else { return nil }
+        return unsafeBitCast(symbol, to: (@convention(c) (pid_t) -> pid_t).self)
+    }()
+    static func isSharedPlayer(_ bundle: String) -> Bool { bundle.hasPrefix("com.apple.WebKit.") }
+    /// The app a user would recognize as the origin of this process's sound.
+    public static func ownerID(_ process: AudioObjectID) -> String {
+        let bundle = bundleID(process)
+        guard isSharedPlayer(bundle), let responsiblePID else { return bundle }
+        let pid = processPID(process), host = responsiblePID(pid)
+        guard pid > 0, host > 0, host != pid,
+              let owner = NSRunningApplication(processIdentifier: host)?.bundleIdentifier else { return bundle }
+        return owner
+    }
+    /// A shared player's bundle ID would widen the tap to every WebKit app, so
+    /// those processes are selected one by one and never by name.
+    private func applyIdentity(_ desc: CATapDescription, processes: [AudioObjectID]) {
+        let names = processes.map(Self.bundleID)
+        desc.bundleIDs = Array(Set([source.id] + names.filter { !Self.isSharedPlayer($0) }))
+        desc.isProcessRestoreEnabled = !names.contains(where: Self.isSharedPlayer)
+    }
+    /// True when the source has an open output stream, even if it is silent.
+    public static func isPlaying(_ source: AudioSource) -> Bool {
+        let active = activeOutputBundles()
+        return source.id == AudioSource.system.id ? !active.isEmpty : active.contains(where: source.matches)
+    }
+    /// HAL output state is a hint, never permission to switch to a broader tap.
+    public static func activeOutputBundles() -> Set<String> {
+        Set(processIDs().compactMap { process in
+            guard processPID(process) != getpid() else { return nil }
+            var property = address(kAudioProcessPropertyIsRunningOutput)
+            var running: UInt32 = 0
+            var size = UInt32(MemoryLayout<UInt32>.size)
+            guard AudioObjectGetPropertyData(process, &property, 0, nil, &size, &running) == noErr,
+                  running != 0 else { return nil }
+            let bundle = ownerID(process)
+            return bundle.isEmpty ? nil : bundle
+        })
     }
 
     public func start(source: AudioSource) async throws {
@@ -119,16 +158,13 @@ public final class CoreAudioTap: @unchecked Sendable {
         self.source = source
         let ids = Self.processIDs()
         let own = ids.filter { Self.processPID($0) == getpid() }
-        let selected = ids.filter { Self.matches(Self.bundleID($0), source: source) }
-        if source.id != "system", selected.isEmpty {
-            if #unavailable(macOS 26) { throw SayError.message("请先在 Chrome 播放声音，再开始翻译。") }
-        }
+        let selected = ids.filter { source.matches(Self.ownerID($0)) }
         let desc = source.id == "system" ? CATapDescription(monoGlobalTapButExcludeProcesses: own) : CATapDescription(monoMixdownOfProcesses: selected)
         desc.name = "TalkFloat System Audio"; desc.uuid = UUID(); desc.isPrivate = true; desc.muteBehavior = .unmuted
-        if #available(macOS 26, *) {
-            desc.bundleIDs = source.id == "system" ? [Bundle.main.bundleIdentifier ?? "app.saylori.mac"] : Array(Set([source.id] + selected.map(Self.bundleID)))
+        if source.id == "system" {
+            desc.bundleIDs = [Bundle.main.bundleIdentifier ?? "app.saylori.mac"]
             desc.isProcessRestoreEnabled = true
-        }
+        } else { applyIdentity(desc, processes: selected) }
         description = desc; selectedProcesses = Set(selected)
         Self.log.info("Creating private process tap")
         try Self.check(AudioHardwareCreateProcessTap(desc, &tap), "创建音源")
@@ -137,19 +173,12 @@ public final class CoreAudioTap: @unchecked Sendable {
         var asbd = AudioStreamBasicDescription()
         var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
         try Self.check(AudioObjectGetPropertyData(tap, &a, 0, nil, &size, &asbd), "读取音频格式")
-        tapFormat = asbd
-        guard asbd.mFormatID == kAudioFormatLinearPCM, asbd.mBitsPerChannel == 32,
-              asbd.mFormatFlags & kAudioFormatFlagIsFloat != 0, asbd.mChannelsPerFrame == 1,
-              asbd.mSampleRate.isFinite, (8_000...192_000).contains(asbd.mSampleRate),
-              let inputFormat = AVAudioFormat(standardFormatWithSampleRate: asbd.mSampleRate, channels: 1),
-              let outputFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true),
-              let converter = AVAudioConverter(from: inputFormat, to: outputFormat),
-              let input = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: AVAudioFrameCount(asbd.mSampleRate * 0.32)),
-              let output = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: 8_192),
-              let ring = say_ring_create(Int(asbd.mSampleRate * 0.32), 1, 0) else {
-            throw SayError.message("系统音频格式不可用，请检查声音输出设备后重新开始。")
+        resampler = try TapResampler(format: asbd)
+        // Keep this address stable for the callback's entire lifetime.
+        guard let ring = say_ring_create(TapResampler.ringCapacity, 1, 0) else {
+            throw SayError.message("无法准备系统音频缓冲区。")
         }
-        self.converter = converter; self.input = input; self.output = output; self.ring = ring
+        self.ring = ring
         // A tap-only aggregate never opens physical microphone channels and
         // does not pin system capture to one speaker/headphone device.
         let config: [String: Any] = [
@@ -176,7 +205,7 @@ public final class CoreAudioTap: @unchecked Sendable {
             let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.refreshProcesses() }
             processListener = listener
             var processes = Self.address(kAudioHardwarePropertyProcessObjectList)
-            try Self.check(AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &processes, queue, listener), "监听 Chrome 声音")
+            try Self.check(AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &processes, queue, listener), "监听应用声音")
         }
     }
 
@@ -186,68 +215,64 @@ public final class CoreAudioTap: @unchecked Sendable {
         var current = AudioStreamBasicDescription()
         var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
         let status = AudioObjectGetPropertyData(tap, &a, 0, nil, &size, &current)
-        // HAL can notify after a process/route refresh without changing the
-        // format. Do not end a meeting for an unchanged format notification.
-        guard status == noErr,
-              current.mSampleRate == tapFormat.mSampleRate,
-              current.mFormatID == tapFormat.mFormatID,
-              current.mFormatFlags == tapFormat.mFormatFlags,
-              current.mBytesPerPacket == tapFormat.mBytesPerPacket,
-              current.mFramesPerPacket == tapFormat.mFramesPerPacket,
-              current.mBytesPerFrame == tapFormat.mBytesPerFrame,
-              current.mChannelsPerFrame == tapFormat.mChannelsPerFrame,
-              current.mBitsPerChannel == tapFormat.mBitsPerChannel else {
-            finish(error: SayError.message("系统声音的采样格式已改变或无法读取。已保留文字，请重新开始翻译。")); return
+        guard status == noErr, let ring, let resampler else {
+            finish(error: SayError.message("无法读取系统声音的采样格式。已保留文字，请重新开始翻译。"))
+            return
         }
+        do {
+            // The tap, process filter and IOProc stay in place. Only the
+            // serial consumer changes, keeping its already converted PCM.
+            let updated = try resampler.follow(current, ring: ring, into: &pending)
+            guard updated !== resampler else { return }
+            self.resampler = updated
+            deliverPending()
+            position += resampler.takeMissing() * 2
+            Self.log.info("Updated system audio resampling after route change")
+        } catch { finish(error: error) }
     }
 
     private func refreshProcesses() {
         guard !isStopped, tap != 0, let description else { return }
-        let ids = Set(Self.processIDs().filter { Self.matches(Self.bundleID($0), source: source) })
+        let ids = Set(Self.processIDs().filter { source.matches(Self.ownerID($0)) })
         guard ids != selectedProcesses else { return }
         description.processes = Array(ids)
-        if #available(macOS 26, *) { description.bundleIDs = Array(Set([source.id] + ids.map(Self.bundleID))) }
+        applyIdentity(description, processes: Array(ids))
         var value = Unmanaged.passUnretained(description).toOpaque()
         var a = Self.address(kAudioTapPropertyDescription)
         let status = withExtendedLifetime(description) {
             AudioObjectSetPropertyData(tap, &a, 0, nil, UInt32(MemoryLayout<UnsafeMutableRawPointer>.size), &value)
         }
-        if status != noErr { finish(error: SayError.message("Chrome 音频进程已改变，更新收听失败（\(status)）。请重新开始翻译。")) }
+        if status != noErr { finish(error: SayError.message("\(source.name) 音频进程已改变，更新收听失败（\(status)）。请重新开始翻译。")) }
         else { selectedProcesses = ids }
     }
 
     private func drain(flushing: Bool = false) {
-        guard flushing || !isStopped, let ring, let input, let output, let converter else { return }
-        guard say_ring_overflow(ring) == 0 else {
-            finish(error: SayError.message("系统音频处理已落后，已停止收听并保留文字。请重新开始。")); return
-        }
-        let count = say_ring_read(ring, input.floatChannelData![0], Int(input.frameCapacity))
-        guard count > 0 else { return }
-        input.frameLength = AVAudioFrameCount(count); output.frameLength = 0
+        guard flushing || !isStopped, let ring, let resampler else { return }
+        do { try resampler.drain(ring, into: &pending, finishing: flushing) }
+        catch { finish(error: error); return }
+        let input = resampler.input
         let now = ProcessInfo.processInfo.systemUptime
-        if now - lastLevel >= 0.2 {
+        if input.frameLength > 0, now - lastLevel >= 0.2 {
             lastLevel = now
+            let samples = input.floatChannelData![0]
             var peak: Float = 0
-            for i in 0..<count { let v = input.floatChannelData![0][i]; if v.isFinite { peak = max(peak, abs(v)) } }
+            for i in 0..<Int(input.frameLength) { let v = samples[i]; if v.isFinite { peak = max(peak, abs(v)) } }
             onLevel?(min(1, peak))
         }
-        var supplied = false
-        var error: NSError?
-        let status = converter.convert(to: output, error: &error) { _, state in
-            if supplied { state.pointee = .noDataNow; return nil }
-            supplied = true; state.pointee = .haveData; return input
-        }
-        guard error == nil, status != .error else { finish(error: error ?? SayError.message("系统音频重采样失败") as NSError); return }
-        if output.frameLength > 0 {
-            pending.append(UnsafeBufferPointer(start: UnsafeRawPointer(output.int16ChannelData![0]).assumingMemoryBound(to: UInt8.self), count: Int(output.frameLength) * 2))
-        }
+        deliverPending()
+        position += resampler.takeMissing() * 2
+    }
+
+    private func deliverPending() {
+        let now = ProcessInfo.processInfo.systemUptime
         while pending.count >= 2_560 {
             let queuedAt = now - Double(pending.count) / 32_000
-            let packet = AudioPacket(data: Data(pending.prefix(2_560)), queuedAt: queuedAt)
+            let packet = AudioPacket(data: Data(pending.prefix(2_560)), queuedAt: queuedAt, position: position)
             pending.removeFirst(2_560)
-            if case .dropped = continuation.yield(packet) {
-                finish(error: SayError.message("音频处理跟不上实时声音，已停止收听并保留文字。请稍后重新开始。")); return
-            }
+            position += 2_560
+            // A full stream gives up its oldest packet. AudioRelay sees the jump
+            // in position and decides whether the meeting can go on.
+            continuation.yield(packet)
         }
     }
 
@@ -260,13 +285,12 @@ public final class CoreAudioTap: @unchecked Sendable {
             timer?.cancel(); timer = nil
             if error == nil {
                 drain(flushing: true)
-                if !pending.isEmpty { continuation.yield(AudioPacket(data: pending, queuedAt: ProcessInfo.processInfo.systemUptime - Double(pending.count) / 32_000)) }
+                if !pending.isEmpty { continuation.yield(AudioPacket(data: pending, queuedAt: ProcessInfo.processInfo.systemUptime - Double(pending.count) / 32_000, position: position)) }
             }
             pending.removeAll(); continuation.finish(); teardown()
         }
         // A pending HAL permission dialog must not keep an ended session alive.
-        let continuation = continuation
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { continuation.finish() }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { [continuation] in continuation.finish() }
     }
     private func teardown() {
         timer?.cancel(); timer = nil
@@ -285,7 +309,100 @@ public final class CoreAudioTap: @unchecked Sendable {
         if aggregate != 0 { AudioHardwareDestroyAggregateDevice(aggregate); aggregate = 0 }
         if tap != 0 { AudioHardwareDestroyProcessTap(tap); tap = 0 }
         if let ring { say_ring_destroy(ring); self.ring = nil }
-        converter = nil; input = nil; output = nil; description = nil
+        resampler = nil; description = nil
         Self.log.info("Core Audio tap released")
+    }
+}
+
+/// One converter per rate, owned exclusively by the tap's serial worker.
+/// Receives mono Float32 from the C ring and appends 16 kHz mono Int16.
+final class TapResampler {
+    private static let rates = 8_000.0...192_000.0
+    // One read. A longer backlog takes several.
+    private static let chunk = 0.32
+    // One second at the highest rate, four at the usual 48 kHz.
+    static let ringCapacity = Int(rates.upperBound)
+    let input: AVAudioPCMBuffer
+    private var missing = 0.0
+    private let output: AVAudioPCMBuffer
+    private let converter: AVAudioConverter
+    private var hasInput = false
+
+    private static func validate(_ format: AudioStreamBasicDescription) throws {
+        guard format.mFormatID == kAudioFormatLinearPCM,
+              format.mBitsPerChannel == 32, format.mBytesPerFrame == 4,
+              format.mFormatFlags & kAudioFormatFlagIsFloat != 0,
+              format.mFormatFlags & kAudioFormatFlagIsBigEndian == 0,
+              format.mChannelsPerFrame == 1, format.mSampleRate.isFinite, rates.contains(format.mSampleRate) else {
+            throw SayError.message("系统音频格式不可用，请检查声音输出设备后重新开始。")
+        }
+    }
+
+    init(format: AudioStreamBasicDescription) throws {
+        try Self.validate(format)
+        let rate = format.mSampleRate
+        let capacity = AVAudioFrameCount(rate * Self.chunk) + 1
+        guard let source = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1),
+              let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true),
+              let converter = AVAudioConverter(from: source, to: target),
+              let input = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: capacity),
+              let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: 8_192) else {
+            throw SayError.message("无法准备系统音频重采样。")
+        }
+        self.converter = converter
+        self.input = input
+        self.output = output
+    }
+
+    func follow(_ format: AudioStreamBasicDescription, ring: OpaquePointer, into pending: inout Data) throws -> TapResampler {
+        try Self.validate(format)
+        guard format.mSampleRate != input.format.sampleRate else { return self }
+        // Drain up to the notification boundary and flush the old converter's
+        // internal tail. A partial 16 kHz packet continues at the new rate.
+        try drain(ring, into: &pending, finishing: true)
+        return try TapResampler(format: format)
+    }
+
+    /// 16 kHz samples lost right after the audio which was drained last.
+    func takeMissing() -> Int {
+        let whole = Int(missing)
+        missing -= Double(whole)
+        return whole
+    }
+
+    func drain(_ ring: OpaquePointer, into pending: inout Data, finishing: Bool = false) throws {
+        while true {
+            let count = say_ring_read(ring, input.floatChannelData![0], Int(input.frameCapacity))
+            let empty = count < Int(input.frameCapacity)
+            try convert(count, into: &pending, finishing: finishing && empty)
+            if empty { break }
+        }
+        missing += Double(say_ring_take_lost(ring)) * 16_000 / input.format.sampleRate
+    }
+
+    private func convert(_ count: Int, into pending: inout Data, finishing: Bool) throws {
+        input.frameLength = AVAudioFrameCount(count)
+        guard count > 0 || (finishing && hasInput) else { return }
+        hasInput = !finishing
+        var supplied = count == 0
+        repeat {
+            output.frameLength = 0
+            var error: NSError?
+            let status = converter.convert(to: output, error: &error) { [input] _, state in
+                if supplied {
+                    state.pointee = finishing ? .endOfStream : .noDataNow
+                    return nil
+                }
+                supplied = true
+                state.pointee = .haveData
+                return input
+            }
+            if let error { throw error }
+            guard status != .error else { throw SayError.message("系统音频重采样失败。") }
+            guard output.frameLength > 0 else { return }
+            let bytes = UnsafeRawPointer(output.int16ChannelData![0]).assumingMemoryBound(to: UInt8.self)
+            pending.append(bytes, count: Int(output.frameLength) * 2)
+            if !finishing || status != .haveData { return }
+        } while true
     }
 }

@@ -28,6 +28,7 @@ import Sparkle
         controller?.updater.sendsSystemProfile=false
         do{try controller?.updater.start()}catch{message="更新服务未能启动，请从 GitHub 下载。"}
         observation=model.objectWillChange.sink{[weak self] in
+            guard self?.pendingInstall != nil else { return }
             // Published emits before the new value is assigned.
             Task{@MainActor in self?.resumeDeferredInstall()}
         }

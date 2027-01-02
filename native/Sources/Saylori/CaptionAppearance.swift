@@ -47,21 +47,14 @@ struct CaptionResizeCursors:NSViewRepresentable {
         override func resetCursorRects(){
             guard !locked else{return}
             let w=bounds.width,h=bounds.height,c:CGFloat=20,e:CGFloat=7
-            if #available(macOS 15,*) {
-                addCursorRect(NSRect(x:c,y:0,width:max(0,w-2*c),height:e),cursor:.frameResize(position:.bottom,directions:.all))
-                addCursorRect(NSRect(x:c,y:h-e,width:max(0,w-2*c),height:e),cursor:.frameResize(position:.top,directions:.all))
-                addCursorRect(NSRect(x:0,y:c,width:e,height:max(0,h-2*c)),cursor:.frameResize(position:.left,directions:.all))
-                addCursorRect(NSRect(x:w-e,y:c,width:e,height:max(0,h-2*c)),cursor:.frameResize(position:.right,directions:.all))
-                addCursorRect(NSRect(x:0,y:0,width:c,height:c),cursor:.frameResize(position:.bottomLeft,directions:.all))
-                addCursorRect(NSRect(x:w-c,y:0,width:c,height:c),cursor:.frameResize(position:.bottomRight,directions:.all))
-                addCursorRect(NSRect(x:0,y:h-c,width:c,height:c),cursor:.frameResize(position:.topLeft,directions:.all))
-                addCursorRect(NSRect(x:w-c,y:h-c,width:c,height:c),cursor:.frameResize(position:.topRight,directions:.all))
-            }else{
-                addCursorRect(NSRect(x:0,y:0,width:e,height:h),cursor:.resizeLeftRight)
-                addCursorRect(NSRect(x:w-e,y:0,width:e,height:h),cursor:.resizeLeftRight)
-                addCursorRect(NSRect(x:0,y:0,width:w,height:e),cursor:.resizeUpDown)
-                addCursorRect(NSRect(x:0,y:h-e,width:w,height:e),cursor:.resizeUpDown)
-            }
+            addCursorRect(NSRect(x:c,y:0,width:max(0,w-2*c),height:e),cursor:.frameResize(position:.bottom,directions:.all))
+            addCursorRect(NSRect(x:c,y:h-e,width:max(0,w-2*c),height:e),cursor:.frameResize(position:.top,directions:.all))
+            addCursorRect(NSRect(x:0,y:c,width:e,height:max(0,h-2*c)),cursor:.frameResize(position:.left,directions:.all))
+            addCursorRect(NSRect(x:w-e,y:c,width:e,height:max(0,h-2*c)),cursor:.frameResize(position:.right,directions:.all))
+            addCursorRect(NSRect(x:0,y:0,width:c,height:c),cursor:.frameResize(position:.bottomLeft,directions:.all))
+            addCursorRect(NSRect(x:w-c,y:0,width:c,height:c),cursor:.frameResize(position:.bottomRight,directions:.all))
+            addCursorRect(NSRect(x:0,y:h-c,width:c,height:c),cursor:.frameResize(position:.topLeft,directions:.all))
+            addCursorRect(NSRect(x:w-c,y:h-c,width:c,height:c),cursor:.frameResize(position:.topRight,directions:.all))
         }
     }
 }

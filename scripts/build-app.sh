@@ -11,7 +11,7 @@ fi
 IDENTITY="${TALKFLOAT_SIGN_IDENTITY:-${SAYLORI_SIGN_IDENTITY:-}}"
 if [[ "$MODE" == "--ad-hoc" ]]; then
     IDENTITY="-"
-    echo "Local ad-hoc build: updates may require new audio/Keychain authorization." >&2
+    echo "Local ad-hoc build: updates may require new audio authorization." >&2
 elif [[ -z "$IDENTITY" ]]; then
     IDENTITIES=("${(@f)$(security find-identity -v -p codesigning | sed -n 's/.*) \([A-F0-9]\{40\}\) "Apple Development:.*/\1/p')}")
     if [[ ${#IDENTITIES[@]} -eq 1 && -n "${IDENTITIES[1]}" ]]; then
@@ -41,6 +41,7 @@ mkdir -p "$APP_PATH/Contents/MacOS" "$APP_PATH/Contents/Resources"
 cp "$BIN_DIR/TalkFloat" "$APP_PATH/Contents/MacOS/TalkFloat"
 cp native/Resources/Info.plist "$APP_PATH/Contents/Info.plist"
 cp LICENSE "$APP_PATH/Contents/Resources/TalkFloat-LICENSE.txt"
+cp native/Resources/cohere_asr.py "$APP_PATH/Contents/Resources/cohere_asr.py"
 cp native/Sources/SpeexDSP/COPYING "$APP_PATH/Contents/Resources/SpeexDSP-LICENSE.txt"
 cp native/Tests/Fixtures/english-meeting-v2.aiff "$APP_PATH/Contents/Resources/EnglishSample.aiff"
 SPARKLE_ROOT="$BUILD_ROOT/artifacts/sparkle/Sparkle"

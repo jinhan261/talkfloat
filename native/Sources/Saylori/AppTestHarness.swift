@@ -21,7 +21,7 @@ import SayloriCore
         UserDefaults.standard.set(NSStringFromSize(frame.size),forKey:"captionSize")
     }
     func runVisualReview() async {
-        // A labelled style preview only: no Keychain read, microphone, capture or API calls.
+        // A labelled style preview only: no microphone, capture or network use.
         if let window=popover.contentViewController?.view.window{TestDiagnostics.snapshot(window,"menu-panel")}
         model.showingSettings=true
         try? await Task.sleep(for:.milliseconds(250))
@@ -52,26 +52,38 @@ import SayloriCore
         showPopover()
     }
     private func prepareEngine() async -> Bool {
-        if let i=CommandLine.arguments.firstIndex(of:"--engine"),CommandLine.arguments.count>i+1,
-           let value=TranslationMode(rawValue:CommandLine.arguments[i+1]){model.setMode(value)}
+        if let i = CommandLine.arguments.firstIndex(of: "--engine") {
+            guard CommandLine.arguments.count > i + 1,
+                  let value = TranslationMode(selection: CommandLine.arguments[i + 1]) else {
+                TestDiagnostics.update(["stage":"failed", "error":"Unknown engine"])
+                return false
+            }
+            model.setMode(value)
+        }
         for _ in 0..<300 {
-            if model.mode == .local ? model.localModelsReady:!model.access.working{break}
+            if model.localModelsReady{break}
             try? await Task.sleep(for:.milliseconds(200))
         }
-        guard model.canStart,model.mode != .local || model.localModelsReady else{
-            TestDiagnostics.update(["stage":"failed","error":model.mode == .local ? "Local models unavailable":"Credentials unavailable"]);return false
+        guard model.localModelsReady else{
+            TestDiagnostics.update(["stage":"failed","error":"Local models unavailable"]);return false
         }
         TestDiagnostics.update(["engine":model.mode.rawValue]);return true
     }
     func runMeetingTest() async {
         guard let directory=TestDiagnostics.directory else{return}
-        TestDiagnostics.update(["stage":"credential-wait"])
+        TestDiagnostics.update(["stage":"preparing"])
         let oldMode=model.mode;defer{model.setMode(oldMode)}
         guard await prepareEngine() else{return}
         let oldMic=model.microphoneEnabled
         let oldSource=model.source,savedFrame=panel.frame
         defer{restore(source:oldSource,microphone:oldMic,frame:savedFrame)}
         model.source = CommandLine.arguments.contains("--system-test") ? .system:.chrome
+        // Not saved: a test run never changes the user's own choice.
+        if CommandLine.arguments.contains("--refine") { model.setRefinesSentences(true) }
+        // One program only, so that other sounds on this Mac stay out of the result.
+        if let i=CommandLine.arguments.firstIndex(of:"--source"),CommandLine.arguments.count>i+1 {
+            model.source=AudioSource(id:CommandLine.arguments[i+1],name:"测试播放")
+        }
         model.microphoneEnabled=CommandLine.arguments.contains("--with-microphone")
         TestDiagnostics.update(["stage":"armed"])
         for _ in 0..<1800{
@@ -113,10 +125,10 @@ import SayloriCore
         if let window=popover.contentViewController?.view.window{TestDiagnostics.snapshot(window,"menu-panel")}
     }
     func runSelfTest() async {
-        TestDiagnostics.update(["stage":"credential-wait"])
+        TestDiagnostics.update(["stage":"preparing"])
         let oldMode=model.mode;defer{model.setMode(oldMode)}
         guard await prepareEngine() else{return}
-        TestDiagnostics.update(["stage":"starting","configured":model.configured,"credentialMode":model.credentials.legacy ? "App ID / Token":"API Key"])
+        TestDiagnostics.update(["stage":"starting"])
         let oldSource=model.source,oldMic=model.microphoneEnabled,savedFrame=panel.frame
         defer{restore(source:oldSource,microphone:oldMic,frame:savedFrame)}
         model.microphoneEnabled=CommandLine.arguments.contains("--with-microphone")
@@ -162,7 +174,7 @@ import SayloriCore
         showPopover()
     }
     private func waitForLive() async->Bool{
-        for _ in 0..<150{
+        for _ in 0..<(model.mode.isCohere ? 310 : 150){
             if model.phase == .live{return true}
             if model.phase == .failed{TestDiagnostics.update(["stage":"failed","error":model.notice]);showPopover();return false}
             try? await Task.sleep(for:.milliseconds(200))
