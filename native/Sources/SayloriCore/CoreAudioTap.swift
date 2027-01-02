@@ -290,8 +290,7 @@ public final class CoreAudioTap: @unchecked Sendable {
             pending.removeAll(); continuation.finish(); teardown()
         }
         // A pending HAL permission dialog must not keep an ended session alive.
-        let continuation = continuation
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { continuation.finish() }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { [continuation] in continuation.finish() }
     }
     private func teardown() {
         timer?.cancel(); timer = nil
